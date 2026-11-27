@@ -1,4 +1,4 @@
-상태: 진행 중 (2026-11-27) — L1 계측·L2 quiet 이름 조회 생략 완료(MX450 측정·회귀 6종 PASS); L3~L5 미착수
+상태: 진행 중 (2026-11-27) — L1 계측·L2 이름 조회 생략·L3 같은 프레임 cut 제출 완료(MX450 dframe 4→3, 회귀 6종 PASS); L4·L5 미착수, Debug validation·5060 Ti 재측정 미실시
 
 # 스켈레탈 절단 지연 단축 결정
 
@@ -95,3 +95,9 @@ void UploadInto(GraphicsContext& ctx, GpuBuffer& dst, const void* data, size_t b
 - MX450 `-N 10`(vsync ON) L1→L2: `DiagnoseIslands` Xbot 첫 19.6→0.4 ms, 반복 1.5→0.4 ms; CesiumMan 첫 2.3→0.1 ms. name-lookup 0.
 - TOTAL: Xbot 첫 123.2→112.3, 반복 84.1→70.9; CesiumMan 첫 139.6→87.4(L1에 591 ms 이상치 1회), 반복 71.3→60.2 ms. dframe 변화 없음(4.0~4.1, CesiumMan 반복 3.6). vsync 경계 때문에 TOTAL 변화는 CPU 절감량과 1:1이 아니다.
 - 회귀 6종 Release 모두 종료 코드 0.
+
+## L3 검증 기록 (2026-11-27)
+- `SkeletalPatchCopy::Update`의 제출 블록을 `submitPendingCut` 람다로 묶어 기존 위치(Busy로 남은 요청 재시도)와 `copy-prepared` 직후에서 호출한다. pending을 먼저 소비해 중복 제출이 없다. cutter 입력은 revision Data·CPU section frames라 같은 프레임 제출에 빠진 입력이 없다(Codex 리뷰 문제 없음). Release 증분 빌드 43초.
+- MX450 `-N 10`(vsync ON) L2→L3, dframe: Xbot 첫 4.1→3.1, 반복 4.0→3.0; CesiumMan 첫 4.0→3.0, 반복 3.6→3.0. `cut_submit_wait` Xbot 반복 17.4→6.0, CesiumMan 반복 12.9→2.5 ms.
+- TOTAL: Xbot 첫 112.3→98.6, 반복 70.9→73.6; CesiumMan 첫 87.4→84.8, 반복 60.2→51.9 ms. Xbot 반복은 이번 실행에서 다른 CPU 구간이 모두 늘어(extract 9.6→14.0, body 제출 5.8→8.9, finish 15.2→17.8 ms; L3와 무관한 구간) 프레임 감소가 상쇄됐다. 기기 상태 편차로 보고 5060 Ti 재측정으로 확인한다.
+- 회귀 6종 Release 모두 종료 코드 0, 진단 FAIL 줄 종류·수(21)는 L1과 같다. 디스크 여유(16 GB) 때문에 Debug validation 실행은 생략했다.

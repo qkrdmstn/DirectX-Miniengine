@@ -4860,9 +4860,11 @@ namespace Viewer
             return true;
         }
 
-        // Static batch 완료 전에는 직접 요청하지 않아 Busy 거절을 피한다.
-        if (m_CutPending && !cutting.IsBusy())
+        // 대기 중인 복사본을 제출하며 대상 삭제 시 현재 Update를 중단한다.
+        const auto submitPendingCut = [&]()
         {
+            // Static batch를 기다리고 대기 상태를 먼저 소비해 중복 제출을 막는다.
+            if (!m_CutPending || cutting.IsBusy()) return true;
             m_CutPending = false;
             auto* owner = scene.FindObject(m_CopyOwner);
             auto* component = owner && !owner->GetMeshComponents().empty() ? owner->GetMeshComponents().front().get() : nullptr;
@@ -4898,7 +4900,13 @@ namespace Viewer
                     m_BreakReady = false;
                 }
             }
-        }
+
+            // 제출 성공과 거절은 기존 후속 처리로 넘긴다.
+            return true;
+        };
+
+        // 이전 프레임에 Busy로 남긴 요청은 기존 위치에서 다시 제출한다.
+        if (!submitPendingCut()) return false;
 
         // 영향 삼각형이 없는 패치만 생략하며 유한 영역 교차 수는 무한 절단을 막지 않는다.
         std::shared_ptr<SkeletalPatchBuffers> patch;
@@ -4994,7 +5002,7 @@ namespace Viewer
         // 실제 절단 요청과 같은 평면으로 라벨을 보관하며 기존 절단 출력은 그대로 둔다.
         m_Job.DiagnoseIslands(*patch, m_Plane, m_Offset, m_BodySides[0] == 0, m_ModelName);
 
-        // 생성 geometry의 pose와 bounds를 준비한 뒤 다음 프레임의 절단 요청을 허용한다.
+        // 생성 geometry의 pose와 bounds를 준비해 같은 프레임의 절단 요청을 허용한다.
         scene.InitializePoses();
         if (!scene.FinalizeObjectPose(m_CopyOwner, nullptr, 0))
             throw std::runtime_error("Skeletal patch copy pose invalid");
@@ -5013,6 +5021,9 @@ namespace Viewer
             owner.GetName().c_str(), result.PatchTriangles, m_Offset, copies, copies == 1 ? "PASS" : "FAIL");
         if (copies != 1)
             throw std::runtime_error("Skeletal patch copy isolation failed");
+
+        // 준비와 격리 검사를 마친 복사본은 다음 프레임을 기다리지 않고 제출한다.
+        if (!submitPendingCut()) return false;
         return false;
     }
 
