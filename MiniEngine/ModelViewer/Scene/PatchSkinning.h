@@ -9,6 +9,9 @@ struct GeometryBuffers;
 
 namespace Viewer
 {
+    // 패치 skin 생성의 root signature와 PSO만 멱등적으로 준비한다.
+    void PreparePatchSkinPipeline();
+
     // 확장 skin 정점(Flags 0x200)의 배치: 정점 끝(Stride)에서 거꾸로 센 바이트 거리다.
     //   -96 끝점 보간 종류(uint: 0 없음, 1 내부 교점, 2 실제 분리 rim, 3 cap) | -92 보간 t(float)
     //   -88 끝점0 36B | -52 끝점1 36B | -16 기존 joints+weights

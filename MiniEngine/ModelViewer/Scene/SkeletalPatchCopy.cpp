@@ -47,6 +47,10 @@ namespace Viewer
 {
     namespace
     {
+        RootSignature BodyClassifyRoots[2];
+        ComputePSO BodyCpuPSO(L"Classify patch output bodies"), BodyGpuPSO(L"Classify GPU island bodies");
+        RootSignature BodyCompactRoot;
+        ComputePSO BodyCompactPSO(L"Compact actual patch bodies");
         RootSignature PatchRoot;
         ComputePSO PatchPSO(L"Extract skeletal patch");
         RootSignature UnionRoot;
@@ -1008,6 +1012,60 @@ namespace Viewer
             return scores;
         }
 
+        // CPU·GPU body 분류 변형의 root signature와 PSO만 준비한다.
+        void InitializeBodyClassify(bool gpuClassify)
+        {
+            // 각 변형의 지연 초기화 상태를 시작 시 준비와 공유한다.
+            auto& root = BodyClassifyRoots[gpuClassify];
+            auto& pso = gpuClassify ? BodyGpuPSO : BodyCpuPSO;
+            static bool ready[2] = {};
+            auto& initialized = ready[gpuClassify];
+            if (!initialized)
+            {
+                root.Reset(gpuClassify ? 9 : 6);
+                root[0].InitAsConstantBuffer(0);
+                root[1].InitAsBufferSRV(0);
+                root[2].InitAsBufferSRV(1);
+                root[3].InitAsBufferUAV(0);
+                root[4].InitAsBufferUAV(1);
+                root[5].InitAsBufferSRV(2);
+                if (gpuClassify)
+                {
+                    // CPU 변형에는 추가 루트 바인딩과 GPU 보정 분기를 넣지 않는다.
+                    root[6].InitAsBufferSRV(3);
+                    root[7].InitAsBufferSRV(4);
+                    root[8].InitAsBufferSRV(5);
+                }
+                root.Finalize(L"Patch body classification");
+                pso.SetRootSignature(root);
+                if (gpuClassify)
+                    pso.SetComputeShader(g_pPatchBodyClassifyGpuCS, sizeof(g_pPatchBodyClassifyGpuCS));
+                else
+                    pso.SetComputeShader(g_pPatchBodyClassifyCS, sizeof(g_pPatchBodyClassifyCS));
+                pso.Finalize();
+                initialized = true;
+            }
+        }
+
+        // body 압축의 root signature와 PSO만 준비한다.
+        void InitializeBodyCompact()
+        {
+            // 시작 시 준비 후에도 기존 지연 호출을 안전하게 반복한다.
+            static bool initialized = false;
+            if (!initialized)
+            {
+                BodyCompactRoot.Reset(9);
+                BodyCompactRoot[0].InitAsConstantBuffer(0);
+                for (uint32_t i = 0; i < 4; ++i) BodyCompactRoot[i + 1].InitAsBufferSRV(i);
+                for (uint32_t i = 0; i < 4; ++i) BodyCompactRoot[i + 5].InitAsBufferUAV(i);
+                BodyCompactRoot.Finalize(L"Compact actual patch bodies");
+                BodyCompactPSO.SetRootSignature(BodyCompactRoot);
+                BodyCompactPSO.SetComputeShader(g_pPatchBodyCompactCS, sizeof(g_pPatchBodyCompactCS));
+                BodyCompactPSO.Finalize();
+                initialized = true;
+            }
+        }
+
         // 투표·선택·추출 패스가 공유하는 root signature와 compute PSO를 준비한다.
         void InitializePatch()
         {
@@ -1080,6 +1138,18 @@ namespace Viewer
             initialized = true;
         }
     }
+    // 절단 입력 없이 스켈레탈 절단용 root signature와 PSO만 미리 만든다.
+    void PrewarmSkeletalCutPipelines()
+    {
+        // 버퍼 할당이나 GPU 작업 없이 기존 멱등 초기화 함수만 호출한다.
+        InitializePatch();
+        InitializeDistance();
+        InitializeBodyClassify(false);
+        InitializeBodyClassify(true);
+        InitializeBodyCompact();
+        PreparePatchSkinPipeline();
+    }
+
     // 현재 joint 원점을 GPU pose와 같은 월드로 옮기고 section별 팔레트를 모은다.
     SegmentJointSelection SelectSegmentJoint(const ModelInstance& pose, const MeshComponent& component,
         const SceneTransform& owner, const MeshCutting::CutPlaneData& plane)
@@ -5337,37 +5407,9 @@ namespace Viewer
 
         // 읽기 전용 provenance·표와 판정 결과·카운터만 compute에 바인딩한다.
         const bool gpuClassify = m_BodyJob->GpuClassify;
-        static RootSignature roots[2];
-        static ComputePSO cpuPso(L"Classify patch output bodies"), gpuPso(L"Classify GPU island bodies");
-        auto& root = roots[gpuClassify];
-        auto& pso = gpuClassify ? gpuPso : cpuPso;
-        static bool ready[2] = {};
-        auto& initialized = ready[gpuClassify];
-        if (!initialized)
-        {
-            root.Reset(gpuClassify ? 9 : 6);
-            root[0].InitAsConstantBuffer(0);
-            root[1].InitAsBufferSRV(0);
-            root[2].InitAsBufferSRV(1);
-            root[3].InitAsBufferUAV(0);
-            root[4].InitAsBufferUAV(1);
-            root[5].InitAsBufferSRV(2);
-            if (gpuClassify)
-            {
-                // CPU 변형에는 추가 루트 바인딩과 GPU 보정 분기를 넣지 않는다.
-                root[6].InitAsBufferSRV(3);
-                root[7].InitAsBufferSRV(4);
-                root[8].InitAsBufferSRV(5);
-            }
-            root.Finalize(L"Patch body classification");
-            pso.SetRootSignature(root);
-            if (gpuClassify)
-                pso.SetComputeShader(g_pPatchBodyClassifyGpuCS, sizeof(g_pPatchBodyClassifyGpuCS));
-            else
-                pso.SetComputeShader(g_pPatchBodyClassifyCS, sizeof(g_pPatchBodyClassifyCS));
-            pso.Finalize();
-            initialized = true;
-        }
+        InitializeBodyClassify(gpuClassify);
+        auto& root = BodyClassifyRoots[gpuClassify];
+        auto& pso = gpuClassify ? BodyGpuPSO : BodyCpuPSO;
 
         // cutter의 section 사이 capacity 간격을 유지해 globalVertex/3로 결과를 찾게 한다.
         uint32_t end = 0;
@@ -5753,21 +5795,9 @@ namespace Viewer
         } c{ 0, bodies, sections, 0, 0, 0, 0, 0, 0, 28, 0, uint32_t(bytes), uint32_t(triangles), 1, {} };
 
         // PSO를 재사용하고 count→GPU prefix→scatter 순서로 제출한다.
-        static RootSignature root;
-        static ComputePSO pso(L"Compact actual patch bodies");
-        static bool initialized = false;
-        if (!initialized)
-        {
-            root.Reset(9);
-            root[0].InitAsConstantBuffer(0);
-            for (uint32_t i = 0; i < 4; ++i) root[i + 1].InitAsBufferSRV(i);
-            for (uint32_t i = 0; i < 4; ++i) root[i + 5].InitAsBufferUAV(i);
-            root.Finalize(L"Compact actual patch bodies");
-            pso.SetRootSignature(root);
-            pso.SetComputeShader(g_pPatchBodyCompactCS, sizeof(g_pPatchBodyCompactCS));
-            pso.Finalize();
-            initialized = true;
-        }
+        InitializeBodyCompact();
+        auto& root = BodyCompactRoot;
+        auto& pso = BodyCompactPSO;
 
         // 업로드 메모리는 같은 제출의 fence까지 유지되어 동기 대기가 없다.
         auto& graphics = GraphicsContext::Begin(L"Compact actual patch bodies");

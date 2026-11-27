@@ -10,6 +10,9 @@
 
 namespace Viewer
 {
+    // 시작 시 스켈레탈 절단의 root signature와 PSO만 멱등적으로 준비한다.
+    void PrewarmSkeletalCutPipelines();
+
     enum class SkeletalJointMode { Rig, Parent, Influence };
     // 모델 pose와 컴포넌트 section을 순수 선택 함수의 입력으로 바꾼다.
     SegmentJointSelection SelectSegmentJoint(const ModelInstance& pose, const MeshComponent& component,

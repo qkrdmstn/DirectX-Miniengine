@@ -1,4 +1,4 @@
-상태: 진행 중 (2026-11-27) — L1 계측·L2 이름 조회 생략·L3 같은 프레임 cut 제출 완료(MX450 dframe 4→3, 회귀 6종 PASS); L4·L5 미착수, Debug validation·5060 Ti 재측정 미실시
+상태: 진행 중 (2026-11-27) — L1~L4 완료(MX450 dframe 4→3, 첫 절단 PSO 비용 제거, 회귀 6종 PASS); L5 미착수, Debug validation·5060 Ti 재측정 미실시
 
 # 스켈레탈 절단 지연 단축 결정
 
@@ -101,3 +101,10 @@ void UploadInto(GraphicsContext& ctx, GpuBuffer& dst, const void* data, size_t b
 - MX450 `-N 10`(vsync ON) L2→L3, dframe: Xbot 첫 4.1→3.1, 반복 4.0→3.0; CesiumMan 첫 4.0→3.0, 반복 3.6→3.0. `cut_submit_wait` Xbot 반복 17.4→6.0, CesiumMan 반복 12.9→2.5 ms.
 - TOTAL: Xbot 첫 112.3→98.6, 반복 70.9→73.6; CesiumMan 첫 87.4→84.8, 반복 60.2→51.9 ms. Xbot 반복은 이번 실행에서 다른 CPU 구간이 모두 늘어(extract 9.6→14.0, body 제출 5.8→8.9, finish 15.2→17.8 ms; L3와 무관한 구간) 프레임 감소가 상쇄됐다. 기기 상태 편차로 보고 5060 Ti 재측정으로 확인한다.
 - 회귀 6종 Release 모두 종료 코드 0, 진단 FAIL 줄 종류·수(21)는 L1과 같다. 디스크 여유(16 GB) 때문에 Debug validation 실행은 생략했다.
+
+## L4 검증 기록 (2026-11-27)
+- `PrewarmSkeletalCutPipelines`를 `ModelViewer::Startup`(device·`Renderer::Initialize`·모델 로드 뒤)에서 한 번 호출한다. 추출·섬 거리/UF/번호/투표·body 분류(CPU/GPU)·압축·`BuildPatchSkinVertices` root/PSO와 생성 표면·cap 렌더 PSO를 만든다. 버퍼·GPU 제출 없음, lazy 경로와 플래그 공유(Codex 리뷰 문제 없음). Release 빌드 92.6초.
+- 시작 비용: `Prewarm-skeletal-cut` 30~33 ms (MX450).
+- MX450 `-N 10`(vsync ON) L3→L4, 첫 절단: Xbot TOTAL 98.6→67.2, extract 제출 18.1→7.5, body 제출 13.9→7.3, finish 35.4→18.3, skin A 26.4→8.6 ms; CesiumMan TOTAL 84.8→51.4, extract 21.2→6.8, finish 25.3→10.0 ms. 첫 절단이 반복 절단(Xbot 63.5, CesiumMan 50.8 ms)과 거의 같아졌다. dframe 3 유지.
+- 판정: L1에서 찾은 첫 A skin 추가 비용은 PSO 최초 생성이었다. 남은 skin 비용(반복 A 6.7 ms)은 업로드 5회·SkinVB readback 대기로 L5 대상이다.
+- 회귀 6종 Release 모두 종료 코드 0, 진단 FAIL 줄 21(L1과 같음).

@@ -725,6 +725,11 @@ void ModelViewer::Startup( void )
 
     // 생성 표면/cap의 렌더 PSO도 첫 결과 게시가 아닌 로딩 단계에 준비한다.
     MeshCutting::GpuMeshCutter::Prepare();
+    {
+        // 첫 절단의 지연 초기화를 시작 시 옮기고 CPU 비용을 따로 기록한다.
+        Viewer::CutPerf::Cpu cutPerfPrewarm("Prewarm-skeletal-cut");
+        Viewer::PrewarmSkeletalCutPipelines();
+    }
     Renderer::GetPSO(31);
     for (const auto& object : m_Scene.GetObjects())
         for (const auto& component : object->GetMeshComponents())
@@ -732,6 +737,9 @@ void ModelViewer::Startup( void )
             {
                 const uint16_t flags=component->GetGeometry()->GetMesh(section).psoFlags;
                 if (!(flags&PSOFlags::kHasSkin)) Renderer::GetPSO(uint16_t(flags|PSOFlags::kHasUV0));
+
+                // 패치 추출과 cutter가 생성하는 표면·cap 레이아웃을 실제 mesh 없이 준비한다.
+                Renderer::GetPSO(uint16_t((flags & ~PSOFlags::kHasSkin) | 31));
             }
 
     // 기본 장면 중심은 객체 수 대신 기존 네 모델의 고정 배치를 기준으로 정한다.

@@ -18,6 +18,36 @@
 
 namespace Viewer
 {
+    namespace
+    {
+        RootSignature SkinBuildRoot;
+        ComputePSO SkinBuildPSO(L"Build patch skin vertices");
+    }
+
+    // 버퍼와 GPU 제출 없이 패치 skin 생성 파이프라인만 준비한다.
+    void PreparePatchSkinPipeline()
+    {
+        // 시작 시 준비와 기존 지연 호출이 같은 초기화 상태를 공유한다.
+        static bool initialized = false;
+        if (!initialized)
+        {
+            SkinBuildRoot.Reset(11);
+            SkinBuildRoot[0].InitAsConstantBuffer(0);
+            for (uint32_t i = 0; i < 5; ++i)
+                SkinBuildRoot[i + 1].InitAsBufferSRV(i);
+            SkinBuildRoot[6].InitAsBufferUAV(0);
+            SkinBuildRoot[7].InitAsBufferSRV(5);
+            SkinBuildRoot[8].InitAsBufferSRV(6);
+            SkinBuildRoot[9].InitAsBufferSRV(7);
+            SkinBuildRoot[10].InitAsBufferUAV(1);
+            SkinBuildRoot.Finalize(L"Patch skin build");
+            SkinBuildPSO.SetRootSignature(SkinBuildRoot);
+            SkinBuildPSO.SetComputeShader(g_pPatchSkinBuildCS, sizeof(g_pPatchSkinBuildCS));
+            SkinBuildPSO.Finalize();
+            initialized = true;
+        }
+    }
+
     // 패치 출처와 원본 draw를 묶어 GPU에서 bind 속성을 복원하고, 재분배가 켜지면 A 조각 mesh의 비경계 복사 정점 weight를 다시 나눈다.
     bool BuildPatchSkinVertices(const GeometryRevision& source, ByteAddressBuffer& triangleSources,
         const GeometryBuffers& piece, const PatchSkinSnapshot& snapshot, PatchSkinVertices& out,
@@ -89,26 +119,9 @@ namespace Viewer
         }
 
         // 추출 셰이더와 같은 root descriptor 방식으로 compute 파이프라인을 재사용한다.
-        static RootSignature root;
-        static ComputePSO pso(L"Build patch skin vertices");
-        static bool initialized = false;
-        if (!initialized)
-        {
-            root.Reset(11);
-            root[0].InitAsConstantBuffer(0);
-            for (uint32_t i = 0; i < 5; ++i)
-                root[i + 1].InitAsBufferSRV(i);
-            root[6].InitAsBufferUAV(0);
-            root[7].InitAsBufferSRV(5);
-            root[8].InitAsBufferSRV(6);
-            root[9].InitAsBufferSRV(7);
-            root[10].InitAsBufferUAV(1);
-            root.Finalize(L"Patch skin build");
-            pso.SetRootSignature(root);
-            pso.SetComputeShader(g_pPatchSkinBuildCS, sizeof(g_pPatchSkinBuildCS));
-            pso.Finalize();
-            initialized = true;
-        }
+        PreparePatchSkinPipeline();
+        auto& root = SkinBuildRoot;
+        auto& pso = SkinBuildPSO;
 
         // section flags의 합집합을 단일 출력 레이아웃으로 보관한다.
         StructuredBuffer descriptors;
