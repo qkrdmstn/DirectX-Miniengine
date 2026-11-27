@@ -175,7 +175,7 @@ function Invoke-Run([string]$Tag, [string]$Model, [string]$ConfigOpt, [bool]$Ren
 # 요청별 CPU 반복 구간의 합계·횟수와 GPU 합계를 읽는다.
 function Read-CutLog([string]$Path) {
     # 프레임·요청·구간 로그를 요청 번호에 연결한다.
-    $res = @{ Cuts = @{}; Env = @(); Frames = New-Object System.Collections.ArrayList; Start = $null; Rig = @() }
+    $res = @{ Cuts = @{}; RequestOrder = New-Object System.Collections.ArrayList; Env = @(); Frames = New-Object System.Collections.ArrayList; Start = $null; Rig = @() }
 
     # 처음 나타난 요청의 빈 집계 표를 만든다.
     function Get-Cut($id) {
@@ -209,7 +209,13 @@ function Read-CutLog([string]$Path) {
         elseif ($l -match '^CUTTER id=(\d+) gpu_ms=([\d\.]+) ready_ms=([\d\.]+) clip=([\d\.]+) boundary=([\d\.]+) cap=([\d\.]+) finalize=([\d\.]+)') {
             $c = Get-Cut ([int]$Matches[1]); $c.Cut = @{ gpu = [double]$Matches[2]; ready = [double]$Matches[3]; clip = [double]$Matches[4]; boundary = [double]$Matches[5]; cap = [double]$Matches[6]; fin = [double]$Matches[7] }
         }
-        elseif ($l -match '^REQUEST id=(\d+) frame=(\d+)') { $c = Get-Cut ([int]$Matches[1]); $c.Req = [int]$Matches[2] }
+        elseif ($l -match '^REQUEST id=(\d+) frame=(\d+)') {
+            # 게시 성공 여부와 무관하게 실제 요청 순서를 보존한다.
+            $id = [int]$Matches[1]
+            $c = Get-Cut $id
+            $c.Req = [int]$Matches[2]
+            [void]$res.RequestOrder.Add($id)
+        }
         elseif ($l -match '^DEMOSTART frame=(\d+)') { $res.Start = [int]$Matches[1] }
         elseif ($l.StartsWith('ENV ') -or $l.StartsWith('OPTIONS ')) { $res.Env += $l }
         elseif ($l.StartsWith('RIGPRELOAD ')) { $res.Rig += $l }
@@ -302,12 +308,14 @@ foreach ($model in $Models) {
             $log = Read-CutLog (Join-Path $rawDir "$tag.log")
             foreach ($e in $log.Env) { $envLines[$e] = $true }
             foreach ($rg in $log.Rig) { [void]$rigLines.Add("$model $tag $rg") }
-            $expected = if ($modelInfo[$model].Second) { @(1, 2) } else { @(1) }
-            foreach ($id in $expected) {
-                if (-not $log.Cuts.ContainsKey($id)) { [void]$failed.Add("$tag(cut$id missing)"); continue }
+            # 실행 내 요청 순서로 첫 절단과 second-bone 반복 절단을 분리한다.
+            $expectedCount = if ($modelInfo[$model].Second) { 2 } else { 1 }
+            for ($order = 0; $order -lt $expectedCount; $order++) {
+                if ($order -ge $log.RequestOrder.Count) { [void]$failed.Add("$tag(request order $($order + 1) missing)"); continue }
+                $id = $log.RequestOrder[$order]
                 $r = Get-StageMetrics $log.Cuts[$id]
                 if (-not $r) { [void]$failed.Add("$tag(cut$id no publish)"); continue }
-                $label = if ($id -eq 1) { 'cold(1st cut)' } else { 'warm(2nd cut)' }
+                $label = if ($order -eq 0) { 'cold(1st cut)' } else { 'warm(2nd cut)' }
                 foreach ($k in $r.Keys) { [void]$allRows.Add([pscustomobject]@{ Config = $cfg.Name; Model = $model; Run = $i; Cut = $label; Metric = $k; Value = $r[$k] }) }
             }
         }
@@ -450,7 +458,7 @@ foreach ($command in $commandLines) {
 }
 $machinePath = Join-Path $OutDir 'machine.txt'
 [IO.File]::WriteAllText($machinePath, $sb.ToString(), (New-Object System.Text.UTF8Encoding($true)))
-Add-Line 'All runs: -debug 0 (D3D12 debug layer off), no debugger, V-Sync default (ON, frame interval pinned to monitor refresh).'
+Add-Line 'All runs: -debug 0 (D3D12 debug layer off), no debugger. V-Sync defaults to ON; ExtraArgs -vsync 0 disables Timing/VSync.'
 Add-Line ''
 Add-Line '--- Configurations (options appended to: -debug 0 -skeletal-break-demo <1|2> -skeletal-break-demo-bone <bone>) ---'
 foreach ($m in $Models) { $mi = $modelInfo[$m]; Add-Line "$m : demo=$($mi.Demo) bone=$($mi.Bone) secondBone(warm cut)=$($mi.Second) extraOptions=$($mi.Opt) renderCutTime=$($mi.CutTime)s" }
@@ -479,6 +487,7 @@ Add-Line ''
 Add-Line '--- How to read the CUT tables ---'
 Add-Line 'All values in ms unless the metric name says _us (microseconds). Columns: n = number of launches, mean/min/max over the launches.'
 Add-Line 'cold(1st cut) = first cut of the process (includes lazy PSO/RootSignature init, first-use buffers). warm(2nd cut) = second cut in the same process on the mirrored leg (source mesh already has a mask).'
+Add-Line 'Cut labels follow REQUEST order within each launch, independently of request ID. CPU sums include all executed FinishCutResult sub-ranges and DiagnoseIslands-name-lookup.'
 Add-Line 'Stage times are deltas of steady_clock marks from SkeletalPatchCopy::Request entry. *_cpu = time inside that function (includes synchronous GPU waits inside it). *_wait = waiting for GPU/next frame; the frame''s other work (render, physics) is inside.'
 Add-Line '  select_cpu            Request start -> joint/bone selection and skin snapshot done'
 Add-Line '  extract_submit_cpu    SkeletalPatchJob::Submit (buffers, commands, submit)'

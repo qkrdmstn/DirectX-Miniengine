@@ -17,6 +17,9 @@
 
 namespace Display
 {
+    // Timing/VSync 조정 변수에 시작 옵션을 적용한다.
+    void SetVSyncEnabled(bool enabled);
+
     void Initialize(void);
     void Shutdown(void);
     void Resize(uint32_t width, uint32_t height);

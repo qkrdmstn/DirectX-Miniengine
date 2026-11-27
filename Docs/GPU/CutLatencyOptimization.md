@@ -1,4 +1,4 @@
-상태: 설계안 (2026-11-27, base `2411cd56`, 미착수) — 단계 순서 사용자 합의, 구현은 ST(PatchStaleFrozenJoints) 세션 종료 후
+상태: 진행 중 (2026-11-27, base `5a8fd2c1`) — L1 계측 완료(MX450 측정·회귀 6종 PASS), 미계측 구간은 첫 A skin 생성으로 확인; L2~L5 미착수
 
 # 스켈레탈 절단 지연 단축 결정
 
@@ -49,7 +49,7 @@ void UploadInto(GraphicsContext& ctx, GpuBuffer& dst, const void* data, size_t b
 - `UploadInto`는 `ctx.ReserveUploadMemory` + `CopyBufferRegion` + 상태 전환만 한다. 업로드 메모리 수명은 기존 `LinearAllocator` fence 재사용에 맡긴다.
 
 ## 단계 목록
-시간은 측정값 기준: Codex 리뷰 2~5분(측정). Release 빌드·`Run-CutPerf.ps1 -N 10` 실행 시간은 아직 측정값이 없어, L1에서 처음 재서 이 표에 적는다. 각 단계 구현 후 Codex 리뷰 → 사용자 확인·커밋.
+시간은 측정값 기준: Codex 리뷰 2~5분(측정). L1 실측: Release 빌드 171초, `Run-CutPerf.ps1 -N 10 -SkipRender` 778초(13분), 회귀 6종 합계 약 30초. 각 단계 구현 후 Codex 리뷰 → 사용자 확인·커밋.
 
 | 단계 | 개념 | 변경 범위 (≈300줄 이내) | 기대 효과 | 시간 |
 | --- | --- | --- | --- | --- |
@@ -68,3 +68,24 @@ void UploadInto(GraphicsContext& ctx, GpuBuffer& dst, const void* data, size_t b
 - 정확성: 각 단계 후 기존 Release 회귀(SP7e2·RS·AR4·MI4)가 이전과 같은 PASS/FAIL이고, 절단 결과 checksum·삼각형 수가 착수 전(base)과 같다. D3D12 validation ERROR 0 (Debug 1회, L3·L5).
 - `-island-gpu 1`·CPU oracle·verify 동작과 기본값이 바뀌지 않는다.
 - 문서: 단계마다 이 `상태:` 줄과 `Docs/README.md` 행을 갱신한다.
+
+## L1 검증 기록 (2026-11-27)
+- `FinishCutResult`의 일반 2-body 경로에 하위 CPU 타이머를 추가했다. 기하 선택·교체 순서와 skin 생성·해제·break 제출 순서는 유지한다. 다중 몸체 helper 내부는 변경하지 않았다.
+- `DiagnoseIslands` 상세 루프는 quiet에서도 계속 실행하며 이름 조회 포함 시간을 기록한다. L2~L5는 적용하지 않았다.
+- `ModelViewer::Startup`의 `-vsync` 정수 옵션을 `Display::SetVSyncEnabled`로 기존 `Timing/VSync`에 연결했다. 생략 시 기본값은 유지한다.
+- runner는 실행 내 REQUEST 순서로 기존 cold/warm 라벨을 부여한다. 기존 CSV 열과 CPU 합계·횟수·평균 집계를 유지한다.
+- PowerShell 구문 검사 및 합성 로그(요청 ID 7·12)의 요청 순서·전체 시간·프레임 수·새 타이머 7개 합계/횟수/평균 검증 PASS.
+- VS Developer PowerShell에서 지정된 Release/Windows MSBuild 명령 성공: 오류 0, 경고 278, 외부 Stopwatch 171.10초(MSBuild 표시 169.58초).
+- MX450 Release `Run-CutPerf.ps1 -N 10 -SkipRender`(vsync ON), quiet GPU timer OFF·full, 평균 ms:
+
+| 모델·절단 | TOTAL | dframe | extract 제출 | cut 제출 대기 | FinishCutResult | skin A | skin B | set-geometry | name-lookup |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Xbot 첫 | 123.2 | 4.1 | 17.2 | 10.3 | 35.9 | 26.6 | 6.3 | 2.6 | 19.2 |
+| Xbot 반복 | 84.1 | 4.0 | 10.2 | 18.0 | 19.0 | 8.4 | 7.9 | 2.3 | 1.0 |
+| CesiumMan 첫 | 139.6 | 4.0 | 37.3 | 16.6 | 36.5 | 26.9 | 6.9 | 2.2 | 2.2 |
+| CesiumMan 반복 | 71.3 | 3.8 | 7.2 | 15.5 | 12.8 | 5.3 | 5.6 | 1.5 | 1.1 |
+- 판정: `FinishCutResult`는 skin A+B와 set-geometry로 거의 전부 설명된다(select-sections·skin-reset·queue-break 합 0.4 ms 미만). 5060 Ti의 미계측 16.7 ms에 해당하는 것은 **첫 절단 A 조각의 `BuildPieceSkin`**(첫 26.6 vs 반복 8.4 ms; 첫 호출의 root/PSO·경계 플래그 준비로 추정)이다. 따라서 L4 미리 만들기에 `BuildPatchSkinVertices` 초기화를 포함하고, L5 범위(추출·skin 업로드)는 그대로 둔다.
+- 이름 조회: Xbot 첫 절단 19.2 ms(반복 1.0 ms)로 예상(4~5 ms)보다 크다. L2 효과는 Xbot 첫 절단에서 가장 크다.
+- 이 PC에서는 dframe이 4로, 5060 Ti 측정(5)보다 1 작다. 5060 Ti 재측정으로 확인한다.
+- vsync OFF(`-ExtraArgs "-vsync 0"`, Xbot, N=3): 첫 105.1 ms, 반복 62.3 ms. only-target 설정은 vsync OFF에서 두 번째 요청 전에 `-physics-query-exit 480`으로 종료되어 runner가 incomplete로 끝난다(runner 한계; L3 전에 보완 여부 판단).
+- 회귀 6종(Release, `-debug 0`): SP6, SP7·SP7e2, BC-12a, BC-12b, AR4, rig-bone-cut 모두 종료 코드 0·최종 PASS. `SP6-SkeletalPatchChecks.log`의 AF/LB 진단 `result=FAIL`(face 0개 inf)·MI4d2 `missing real loop`은 기존 결함 줄이다. 타이머만 추가한 변경이라 base 빌드 대조는 하지 않았다.

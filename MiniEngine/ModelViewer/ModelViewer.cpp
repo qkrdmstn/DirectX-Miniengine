@@ -399,6 +399,11 @@ static std::string GetDeviceGpuName()
 // 시작 옵션과 모델·물리를 준비하고 최종 배치 pose로 skin owner의 rig를 사전 등록한다.
 void ModelViewer::Startup( void )
 {
+    // 명시한 측정 옵션만 적용하고 옵션이 없으면 기존 VSync 기본값을 유지한다.
+    uint32_t vsync = 1;
+    if (CommandLineArgs::GetInteger(L"vsync", vsync))
+        Display::SetVSyncEnabled(vsync != 0);
+
     // 렌더 준비 전에 길이 혼합 옵션과 LW 동시 사용 오류를 검증한다.
     Viewer::PatchLengthBlendEnabled();
 

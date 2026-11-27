@@ -68,6 +68,13 @@ namespace
     BoolVar s_DropRandomFrames("Timing/Drop Random Frames", false);
 }
 
+// 시작 옵션을 Present가 사용하는 기존 Timing/VSync 변수에 전달한다.
+void Display::SetVSyncEnabled(bool enabled)
+{
+    // 메뉴와 Present가 함께 읽는 값을 갱신한다.
+    s_EnableVSync = enabled;
+}
+
 namespace Graphics
 {
     void PreparePresentSDR();

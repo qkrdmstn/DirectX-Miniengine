@@ -6283,11 +6283,23 @@ namespace Viewer
             const bool fallback = fallbackReason != nullptr;
             if (!m_OffsetCopy && !fallback)
             {
+                // 공통 revision 생성과 몸체별 section 선택 시간을 합산한다.
+                CutPerf::Cpu cutPerfRevision("FinishCutResult-select-sections");
                 const auto revision = GeometryRevision::FromGenerated(compacted->Geometry);
+                cutPerfRevision.End();
                 for (uint32_t body = 0; body < 2; ++body)
-                    if (!staging->FindMeshComponent(m_PreparedIds[body])->SetGeometry(
-                        revision->SelectSections(compacted->Sections[body])))
+                {
+                    // 기존 선택과 교체 순서를 유지하며 section 선택을 분리 계측한다.
+                    auto* piece = staging->FindMeshComponent(m_PreparedIds[body]);
+                    CutPerf::Cpu cutPerfSelect("FinishCutResult-select-sections");
+                    const auto selected = revision->SelectSections(compacted->Sections[body]);
+                    cutPerfSelect.End();
+
+                    // A/B geometry 교체 비용은 요청별 합계로 기록한다.
+                    CutPerf::Cpu cutPerfGeometry("FinishCutResult-set-geometry");
+                    if (!piece->SetGeometry(selected))
                         throw std::runtime_error("MI3d body geometry rejected");
+                }
             }
 
             // 실제 게시할 삼각형 수와 기존 side 대체 여부를 한 번 기록한다.
@@ -6314,14 +6326,24 @@ namespace Viewer
                 {
                     auto* piece = owner->FindMeshComponent(m_PreparedIds[body]);
                     if (piece && m_SkinSnapshots[body].SkinningAllowed)
+                    {
+                        // 몸체별 skin 생성의 전체 CPU 비용을 각각 기록한다.
+                        CutPerf::Cpu cutPerfSkin(body == 0 ? "FinishCutResult-piece-skin-A" : "FinishCutResult-piece-skin-B");
                         BuildPieceSkin(*piece, *piece->GetGeometry()->GetGenerated(), *m_SkinPatch, body);
+                    }
                 }
             }
+
+            // 추출 패치 자원 해제에 걸리는 시간을 별도로 기록한다.
+            CutPerf::Cpu cutPerfReset("FinishCutResult-skin-reset");
             m_SkinPatch.reset();
+            cutPerfReset.End();
 
             // A/B 준비 성공 뒤에만 저장된 C 세대로 무충격 break를 요청한다.
             if (m_BreakReady)
             {
+                // 물리 상태 복사부터 break 제출까지의 CPU 비용을 기록한다.
+                CutPerf::Cpu cutPerfBreak("FinishCutResult-queue-break");
                 SkeletalRigState before;
                 m_Physics->GetSkeletalPhysics().ReadDiagnosticState(m_Break.Owner, before);
                 m_DynamicBefore = 0;
@@ -7584,7 +7606,8 @@ namespace Viewer
         PatchLog("MI2 islands=%u reassigned=%u side0Default=%u side1Default=%u\n", patch.Islands.IslandCount,
             reassigned, patch.Islands.SideDefault[0], patch.Islands.SideDefault[1]);
 
-        // 최대 기여 joint 이름과 점수로 떨어진 아일랜드의 소속 근거를 보인다.
+        // 최대 기여 joint 탐색과 이름 조회를 포함한 상세 로그 비용을 잰다.
+        CutPerf::Cpu cutPerfNames("DiagnoseIslands-name-lookup");
         for (const auto& island : patch.Islands.Islands)
         {
             uint32_t joint = UINT32_MAX;
