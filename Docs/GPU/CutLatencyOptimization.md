@@ -1,4 +1,4 @@
-상태: 진행 중 (2026-11-27) — L1~L4 완료(MX450 dframe 4→3, 첫 절단 PSO 비용 제거, 회귀 6종 PASS); L5 미착수, Debug validation·5060 Ti 재측정 미실시
+상태: 진행 중 (2026-11-27) — L1~L4 완료 `108977af`(MX450 dframe 4→3, 첫 절단 Xbot 123→67 ms·CesiumMan 140→51 ms, 회귀 6종 PASS); L5 측정 후 되돌림(효과 없음); Debug validation·5060 Ti 재측정 미실시
 
 # 스켈레탈 절단 지연 단축 결정
 
@@ -108,3 +108,10 @@ void UploadInto(GraphicsContext& ctx, GpuBuffer& dst, const void* data, size_t b
 - MX450 `-N 10`(vsync ON) L3→L4, 첫 절단: Xbot TOTAL 98.6→67.2, extract 제출 18.1→7.5, body 제출 13.9→7.3, finish 35.4→18.3, skin A 26.4→8.6 ms; CesiumMan TOTAL 84.8→51.4, extract 21.2→6.8, finish 25.3→10.0 ms. 첫 절단이 반복 절단(Xbot 63.5, CesiumMan 50.8 ms)과 거의 같아졌다. dframe 3 유지.
 - 판정: L1에서 찾은 첫 A skin 추가 비용은 PSO 최초 생성이었다. 남은 skin 비용(반복 A 6.7 ms)은 업로드 5회·SkinVB readback 대기로 L5 대상이다.
 - 회귀 6종 Release 모두 종료 코드 0, 진단 FAIL 줄 21(L1과 같음).
+
+## L5 검증 기록 (2026-11-27, 사용자 결정으로 되돌림 — 코드 미반영)
+- `SkeletalPatchJob::Submit` 6개, `BuildPatchSkinVertices` A/B 각 5개 초기 업로드를 `UploadInto`(ReserveUploadMemory+CopyBufferRegion, 소비 context)로 옮겼다. Core 수정 없음, 크기·형식·상태 동일, `BuildPatchSkinVertices-upload-wait` 타이머 제거(Codex 리뷰 문제 없음). Release 빌드 97.4초.
+- MX450 `-N 10` L4→L5: TOTAL Xbot 첫 67.2→70.7, 반복 63.5→74.2; CesiumMan 첫 51.4→59.8, 반복 50.8→56.3 ms. dframe 3 유지. skin A+B Xbot 반복 13.4→14.6, CesiumMan 8.0→9.0 ms.
+- 판정: 업로드 대기 타이머(L4 Xbot 7.2 ms)는 사라졌지만 skin 전체 시간은 줄지 않았다. 그 타이머 구간의 실제 비용은 GPU 대기가 아니라 같은 구간의 버퍼 생성 등으로 추정한다. 이 PC에서는 L5 효과가 측정되지 않는다(TOTAL 증가는 L3와 같이 무관 구간 편차 포함).
+- 회귀 6종 Release 종료 코드 0, 진단 FAIL 줄 21(L1과 같음). D3D12 validation(`-debug 1` DBWIN 캡처)은 미실시.
+- 결정: 효과가 측정되지 않아 L5 코드를 되돌렸다. 남은 skin·추출 비용은 요청별 버퍼 생성으로 보이며, 버퍼 풀·SkinVB readback 제거는 결정 6의 후속 결정 문서로 다룬다.
