@@ -6412,7 +6412,7 @@ namespace Viewer
         return;
     }
 
-    // 열린 패치의 surface 게시 또는 거절을 컴포넌트 수와 함께 기록한다.
+    // 열린 패치의 게시 또는 거절을 기록하고 quiet에서는 진단 이름 조회를 생략한다.
     void SkeletalPatchCopy::LogCutResult(const Scene& scene, const char* reason, uint32_t caps, uint32_t uncapped, uint32_t error)
     {
         // cap 수를 강제하지 않고 성공과 명시적 거절을 모두 최종 결과로 남긴다.
@@ -6421,11 +6421,13 @@ namespace Viewer
         PatchLog("Skeletal patch cut result: %s components=%zu caps=%u uncapped=%u error=%u\n",
             reason, components, caps, uncapped, error);
 
-        // 선택 수와 게시 결과를 CPU 비교 진단에 기록한다.
-        if (m_Diagnostic)
+        // quiet가 아닐 때만 이름을 조회하여 선택 수와 게시 결과를 기록한다.
+        if (m_Diagnostic && !CutPerf::Quiet())
             PatchLog("SP6 comparison case=%u model=%s mode=%s NodeId=%u name=%s patch=%u GPU==CPU=PASS components/caps/uncapped/error=%zu/%u/%u/%u\n",
                 m_DiagnosticCase, m_ModelName.c_str(), m_Mode == SkeletalJointMode::Rig ? "Rig" : m_Mode == SkeletalJointMode::Parent ? "Parent" : "Influence", m_SelectedNode,
                 DiagnosticNodeName(m_ModelName, m_SelectedNode).c_str(), m_Result.PatchTriangles, components, caps, uncapped, error);
+
+        // 로그 생략 여부와 관계없이 완료 상태와 진단 결과를 검사한다.
         m_Completed = true;
         if (m_Diagnostic && components != 2 && (!reason || !*reason || std::strcmp(reason, "published A/B") == 0))
             throw std::runtime_error("Skeletal patch cut diagnostic missing rejection reason");
@@ -7245,6 +7247,7 @@ namespace Viewer
     }
 
     // CPU oracle과 GPU mirror를 비교하고 선택한 섬 표를 cap 보정에 전달한다.
+    // quiet에서는 결과 계산을 유지하고 섬별 상세 로그의 이름 조회만 생략한다.
     void SkeletalPatchJob::DiagnoseIslands(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
         float offset, bool positiveA, const std::string& modelName)
     {
@@ -7608,20 +7611,26 @@ namespace Viewer
 
         // 최대 기여 joint 탐색과 이름 조회를 포함한 상세 로그 비용을 잰다.
         CutPerf::Cpu cutPerfNames("DiagnoseIslands-name-lookup");
-        for (const auto& island : patch.Islands.Islands)
+
+        // quiet에서는 로그에만 필요한 대표 joint 탐색과 이름 조회를 건너뛴다.
+        if (!CutPerf::Quiet())
         {
-            uint32_t joint = UINT32_MAX;
-            double score = 0;
-            for (const auto& entry : island.JointScores)
-                if (entry.second > score)
-                {
-                    joint = entry.first;
-                    score = entry.second;
-                }
-            const uint32_t node = joint == UINT32_MAX ? UINT32_MAX : model.m_JointIndices[joint];
-            PatchLog("MI2 island side=%u tris=%u scoreA=%.6f scoreB=%.6f body=%u representative=%u name=%s weight=%.6f\n",
-                island.Side, island.Triangles, island.Scores[0], island.Scores.size() > 1 ? island.Scores[1] : 0,
-                island.Body, node, SafeDiagnosticNodeName(modelName, node).c_str(), score);
+            // 섬별 최대 기여 joint와 이름을 상세 로그에 기록한다.
+            for (const auto& island : patch.Islands.Islands)
+            {
+                uint32_t joint = UINT32_MAX;
+                double score = 0;
+                for (const auto& entry : island.JointScores)
+                    if (entry.second > score)
+                    {
+                        joint = entry.first;
+                        score = entry.second;
+                    }
+                const uint32_t node = joint == UINT32_MAX ? UINT32_MAX : model.m_JointIndices[joint];
+                PatchLog("MI2 island side=%u tris=%u scoreA=%.6f scoreB=%.6f body=%u representative=%u name=%s weight=%.6f\n",
+                    island.Side, island.Triangles, island.Scores[0], island.Scores.size() > 1 ? island.Scores[1] : 0,
+                    island.Body, node, SafeDiagnosticNodeName(modelName, node).c_str(), score);
+            }
         }
     }
 

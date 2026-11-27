@@ -1,4 +1,4 @@
-상태: 진행 중 (2026-11-27, base `5a8fd2c1`) — L1 계측 완료(MX450 측정·회귀 6종 PASS), 미계측 구간은 첫 A skin 생성으로 확인; L2~L5 미착수
+상태: 진행 중 (2026-11-27) — L1 계측·L2 quiet 이름 조회 생략 완료(MX450 측정·회귀 6종 PASS); L3~L5 미착수
 
 # 스켈레탈 절단 지연 단축 결정
 
@@ -89,3 +89,9 @@ void UploadInto(GraphicsContext& ctx, GpuBuffer& dst, const void* data, size_t b
 - 이 PC에서는 dframe이 4로, 5060 Ti 측정(5)보다 1 작다. 5060 Ti 재측정으로 확인한다.
 - vsync OFF(`-ExtraArgs "-vsync 0"`, Xbot, N=3): 첫 105.1 ms, 반복 62.3 ms. only-target 설정은 vsync OFF에서 두 번째 요청 전에 `-physics-query-exit 480`으로 종료되어 runner가 incomplete로 끝난다(runner 한계; L3 전에 보완 여부 판단).
 - 회귀 6종(Release, `-debug 0`): SP6, SP7·SP7e2, BC-12a, BC-12b, AR4, rig-bone-cut 모두 종료 코드 0·최종 PASS. `SP6-SkeletalPatchChecks.log`의 AF/LB 진단 `result=FAIL`(face 0개 inf)·MI4d2 `missing real loop`은 기존 결함 줄이다. 타이머만 추가한 변경이라 base 빌드 대조는 하지 않았다.
+
+## L2 검증 기록 (2026-11-27)
+- `DiagnoseIslands` 섬별 상세 로그 루프와 `LogCutResult`의 SP6 이름 조회를 `CutPerf::Quiet()`일 때 건너뛴다. 결과 계산·non-quiet 로그는 그대로(Codex 리뷰 문제 없음). Release 증분 빌드 31.5초.
+- MX450 `-N 10`(vsync ON) L1→L2: `DiagnoseIslands` Xbot 첫 19.6→0.4 ms, 반복 1.5→0.4 ms; CesiumMan 첫 2.3→0.1 ms. name-lookup 0.
+- TOTAL: Xbot 첫 123.2→112.3, 반복 84.1→70.9; CesiumMan 첫 139.6→87.4(L1에 591 ms 이상치 1회), 반복 71.3→60.2 ms. dframe 변화 없음(4.0~4.1, CesiumMan 반복 3.6). vsync 경계 때문에 TOTAL 변화는 CPU 절감량과 1:1이 아니다.
+- 회귀 6종 Release 모두 종료 코드 0.
