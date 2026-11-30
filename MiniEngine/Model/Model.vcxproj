@@ -87,6 +87,8 @@
     <ClInclude Include="GeometryBuffers.h" />
     <ClCompile Include="GeometryBuffers.cpp" />
     <ClCompile Include="LatticeTopology.cpp" />
+    <ClCompile Include="WeldedEdgeTopology.cpp" />
+    <ClInclude Include="WeldedEdgeTopology.h" />
     <ClInclude Include="LatticeTopology.h" />
     <ClInclude Include="TransformBounds.h" />
     <ClInclude Include="ModelPose.h" />
