@@ -730,7 +730,6 @@ namespace MeshCutting
             compute.InsertUAVBarrier(job->LoopSources);
             compute.SetConstant(1, 0, 2);
             dispatch(3, c.MaxSegments);
-            graphics.CopyBuffer(job->LoopReadback, job->LoopSources);
         }
 
         // earclipping 수행
@@ -752,6 +751,17 @@ namespace MeshCutting
         for (uint32_t i = 0; i < 2; ++i)
             compute.InsertUAVBarrier(*buffers[i]);
         graphics.InsertTimeStamp(job->Queries.Get(), 4);
+
+        // cap 완료 후 진단 비트만 보존하고 기존 선분 snapshot과 함께 읽는다.
+        if (captureLoops)
+        {
+            compute.InsertUAVBarrier(job->LoopSources);
+            compute.SetConstant(1, 0, 3);
+            dispatch(3, c.MaxSegments);
+            compute.InsertUAVBarrier(job->LoopSources);
+            graphics.CopyBuffer(job->LoopReadback, job->LoopSources);
+        }
+
         graphics.CopyBuffer(job->StatusReadback, job->Metadata);
         graphics.ResolveTimeStamps(job->TimeReadback.GetResource(), job->Queries.Get(), 5);
 

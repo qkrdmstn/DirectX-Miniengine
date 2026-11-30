@@ -24,12 +24,13 @@ namespace Viewer
         uint64_t RevisionId = 0;    // Published면 A의 새 revision, 아니면 입력 revision
         CutResultStatus Status = CutResultStatus::NoSplit;
         uint32_t Error = 0;
+        uint32_t FailedEarSegments = 0, BadBoundaryMask = 0; // 해당 작업의 cap 실패 진단이다.
         uint32_t Uncapped = 0; // 해당 작업에서 이미 계산한 열린 경계 수를 진단에 보존한다.
         const char* Reason = nullptr;   // Failed일 때 정적 문자열 이유
         double GpuMs = 0;
         double ReadyMs = 0;
         std::array<double, 4> StageMs{};  // clip, boundary, cap, finalize GPU ms
-        std::vector<std::array<uint32_t, 8>> CapSegments; // 출처·leader·active·bad 및 float 비트의 2D 양 끝점
+        std::vector<std::array<uint32_t, 8>> CapSegments; // 출처·leader·active(bit0)/cap완료(bit1)·bad 및 float 비트의 2D 양 끝점
         uint32_t Loops = 0, CapMaxLoop = 0, CapMappedLoops = 0, CapRounds = 0;  // cap 루프 크기와 Mapped 경로 진단
     };
 

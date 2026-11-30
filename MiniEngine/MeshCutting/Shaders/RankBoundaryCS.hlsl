@@ -17,7 +17,17 @@ void main(uint3 id : SV_DispatchThreadID)
     if (i >= segmentCount)
         return;
     
-    // 별도 요청에서만 귀 클리핑 전의 leader와 유효성 정보를 보존한다.
+    // 귀 클리핑 뒤 완료 비트를 진단 active의 상위 비트에 보존한다.
+    if (Commit == 3)
+    {
+        uint active = LoopSources.Load(i * 32 + 8);
+        uint leader = LoopSources.Load(i * 32 + 4);
+        uint completed = active != 0 && leader < segmentCount ? Ring.Load(leader * 128 + 84) : 0;
+        LoopSources.Store(i * 32 + 8, active | ((completed & 1) << 1));
+        return;
+    }
+
+    // 귀 클리핑 전에 출처와 경계 형상을 고정한다.
     if (Commit == 2)
     {
         LoopSources.Store3(i * 32 + 4, uint3(Ring.Load(i * 128 + 48),

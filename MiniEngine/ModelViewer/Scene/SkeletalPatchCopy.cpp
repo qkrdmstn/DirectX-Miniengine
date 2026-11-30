@@ -47,6 +47,7 @@ namespace Viewer
 {
     namespace
     {
+        bool g_MALoopDiagnostics = false;
         RootSignature BodyClassifyRoots[2];
         ComputePSO BodyCpuPSO(L"Classify patch output bodies"), BodyGpuPSO(L"Classify GPU island bodies");
         RootSignature BodyCompactRoot;
@@ -5328,7 +5329,8 @@ namespace Viewer
             owner->SetNotCuttable(false);
             try
             {
-                m_CutInFlight = cutting.Request(m_CopyOwner, component->GetId(), m_Plane, true, 1.0e-5f, 0, m_SkinPatch != nullptr);
+                m_CutInFlight = cutting.Request(m_CopyOwner, component->GetId(), m_Plane, true, 1.0e-5f, 0,
+                    m_SkinPatch != nullptr || (g_MALoopDiagnostics && !CutPerf::Quiet()));
             }
             catch (...)
             {
@@ -5509,6 +5511,36 @@ namespace Viewer
         // 준비와 격리 검사를 마친 복사본은 다음 프레임을 기다리지 않고 제출한다.
         if (!submitPendingCut()) return false;
         return false;
+    }
+
+    // 재라벨링과 거절 전에 이미 계산한 loop별 상태를 SP6 로그에 보존한다.
+    static void LogCapDiagnostics(const CutResultEntry& result, uint64_t request, uint32_t attempt) noexcept
+    {
+        // 명시적으로 켠 경우에만 loop 집계와 파일 출력을 수행한다.
+        if (!g_MALoopDiagnostics || CutPerf::Quiet()) return;
+
+        // 진단 할당과 출력 실패가 절단 결과에 영향을 주지 않게 격리한다.
+        WritePatchLogSafely([&]()
+        {
+            // active 선분을 leader별로 묶고 bad와 cap 완료 비트를 합친다.
+            std::map<uint32_t, std::array<uint32_t, 3>> loops;
+            for (const auto& segment : result.CapSegments)
+            {
+                if (!(segment[2] & 1)) continue;
+                auto& loop = loops[segment[1]];
+                loop[0] |= segment[3];
+                loop[1] |= (segment[2] >> 1) & 1;
+                ++loop[2];
+            }
+
+            // 합계와 각 loop는 별도 writer 호출로 남겨 고정 길이 버퍼 잘림을 피한다.
+            PatchLog("MALOOP request=%llu attempt=%u known=1 loops=%zu failedEarSegments=%u badBoundaryMask=%u openBoundarySegments=%u\n",
+                request, attempt, loops.size(), result.FailedEarSegments, result.BadBoundaryMask, result.Uncapped);
+            for (const auto& loop : loops)
+                PatchLog("MALOOP request=%llu attempt=%u loop=%u bad=%u capCompleted=%u segments=%u\n",
+                    request, attempt, loop.first, loop.second[0], loop.second[1], loop.second[2]);
+            return std::string();
+        });
     }
 
     enum class LoopFailure { None, Missing, SharedLoop, IslandConflict, Exception };
@@ -6327,6 +6359,9 @@ namespace Viewer
         if (!m_CopyOwner || result.Owner != m_CopyOwner) return false;
         if (!m_CutInFlight) return true;
 
+        // Missing 재시도나 조기 거절 전에 이 요청·시도의 원본 cap 진단을 남긴다.
+        LogCapDiagnostics(result, m_Retry.Index, m_Retry.Attempt);
+
         // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
         if (!CutPerf::Quiet())
         {
@@ -6591,6 +6626,13 @@ namespace Viewer
         LogMultiRetry(failure);
     }
 
+    // MA 옵션 파싱 결과로 추가 loop snapshot과 파일 진단을 함께 제어한다.
+    void SkeletalPatchCopy::EnableLoopDiagnostics(bool enabled)
+    {
+        // 옵션이 없는 실행은 시작 시 전달된 기본값 false를 유지한다.
+        g_MALoopDiagnostics = enabled;
+    }
+
     // MA 입력 진단을 기존 SP6 경로로 전달하고 로그 실패를 실행 경로에서 격리한다.
     void SkeletalPatchCopy::LogDiagnostic(const char* format, ...) noexcept
     {
@@ -6638,6 +6680,11 @@ namespace Viewer
         m_Retry.Logged = !m_Retry.Scheduled;
         WritePatchLogSafely([&]()
         {
+            // GPU 결과가 없는 조기 거절은 미측정을 0으로 오인하지 않게 기록한다.
+            if (g_MALoopDiagnostics && !m_Retry.UncappedKnown)
+                PatchLog("MALOOP request=%llu attempt=%u known=0 loops=0 failedEarSegments=-1 badBoundaryMask=-1 openBoundarySegments=-1\n",
+                    m_Retry.Index, m_Retry.Attempt);
+
             // 최초 실패와 재시도 실패 모두 정리 뒤 이 시각을 끝점으로 삼는다.
             const double now = TopologyNowMs();
             if (m_Retry.Scheduled) m_Retry.FirstMs = now - m_Retry.StartedMs;

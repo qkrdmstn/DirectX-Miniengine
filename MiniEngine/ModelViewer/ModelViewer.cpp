@@ -112,6 +112,11 @@ namespace
         // 원본 토큰의 MA 값 누락을 검사하고 네 평면 인자를 함께 검증한다.
         void Parse()
         {
+            // loop 진단은 평면 지정 여부와 무관하게 명시한 값 1에서만 켠다.
+            uint32_t loopDiagnostics = 0;
+            CommandLineArgs::GetInteger(L"ma-loop-diag", loopDiagnostics);
+            Viewer::SkeletalPatchCopy::EnableLoopDiagnostics(loopDiagnostics == 1);
+
             // 원본 토큰에서 마지막 키와 다음 옵션에 가려진 값 누락을 찾는다.
             const wchar_t* keys[] = { L"ma-plane-center", L"ma-plane-normal",
                 L"ma-plane-half-width", L"ma-plane-half-height", L"ma-plane-list" };

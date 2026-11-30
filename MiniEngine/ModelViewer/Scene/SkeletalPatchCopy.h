@@ -172,6 +172,8 @@ namespace Viewer
     class SkeletalPatchCopy
     {
     public:
+        // MA 옵션으로 추가 loop snapshot과 파일 진단을 명시적으로 활성화한다.
+        static void EnableLoopDiagnostics(bool enabled);
         // MA 시작 인자와 평면 진단도 기존 SP6 파일·디버그 출력 경로를 사용한다.
         static void LogDiagnostic(const char* format, ...) noexcept;
         // RS 자식 설치 때 부모 요청 이후의 분리 이력을 반영하고 진단한다.

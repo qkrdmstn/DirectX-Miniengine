@@ -985,7 +985,12 @@ namespace Viewer
         entry.CapRounds = job.CapRounds;
 
         // quiet에서는 로그 전용 열린 경계 snapshot도 만들지 않는다.
-        if (!CutPerf::Quiet()) entry.Uncapped = LastUncapped;
+        if (!CutPerf::Quiet())
+        {
+            entry.Uncapped = LastUncapped;
+            entry.FailedEarSegments = job.Status[6];
+            entry.BadBoundaryMask = job.Status[7];
+        }
 
         // 작업 해제 전에 작은 선분 snapshot의 소유권을 결과로 이전한다.
         entry.CapSegments = std::move(job.CapSegments);
