@@ -16,7 +16,7 @@ namespace Viewer
     enum class SkeletalJointMode { Rig, Parent, Influence };
     // 모델 pose와 컴포넌트 section을 순수 선택 함수의 입력으로 바꾼다.
     SegmentJointSelection SelectSegmentJoint(const ModelInstance& pose, const MeshComponent& component,
-        const SceneTransform& owner, const MeshCutting::CutPlaneData& plane);
+        const SceneTransform& owner, const MeshCutting::CutPlaneData& plane, const ForcedSingleP* forced = nullptr);
     // 각 skin 모델의 골격에서 두 segment와 말단의 진단 평면을 배치한다.
     bool BuildSkeletalPatchDiagnosticPlane(const Scene& scene, uint32_t index, MeshCutting::CutPlaneData& plane);
 
@@ -159,6 +159,15 @@ namespace Viewer
         uint32_t Node = UINT32_MAX;
     };
 
+    struct SkeletalPatchRequestConstraints
+    {
+        std::set<uint32_t> ExcludedParents;
+        bool HasForcedSingle = false;
+        ForcedSingleP ForcedSingle;
+        ObjectId Owner = InvalidObjectId; // 제약 요청은 이전 요청의 대상을 명시적으로 고정한다.
+        ComponentId Component = InvalidComponentId;
+    };
+
     // 추출 요청의 배치 snapshot과 단 하나의 게시 owner를 소유한다.
     class SkeletalPatchCopy
     {
@@ -170,7 +179,7 @@ namespace Viewer
         // 현재 skin 대상과 본을 선택하고 GPU 추출 및 배치 snapshot을 저장한다.
         void Request(const Scene& scene, const MeshCutting::CutPlaneData& plane, bool diagnostic,
             SkeletalJointMode mode = SkeletalJointMode::Rig, uint32_t diagnosticCase = UINT32_MAX,
-            PhysicsSystem* physics = nullptr);
+            PhysicsSystem* physics = nullptr, const SkeletalPatchRequestConstraints& constraints = {});
         // 실제 C 경로로 두 모델의 break와 거절 조건을 순서대로 검증한다.
         bool RunBreakChecks(Scene& scene, PhysicsSystem& physics, CuttingSystem& cutting);
         // SP7e2 실패 집계를 진단 프로세스의 종료 판정에 전달한다.
@@ -339,6 +348,7 @@ namespace Viewer
         std::vector<uint32_t> m_Removal;
         std::vector<NodeAttachment> m_Attachments;
         std::vector<uint32_t> m_BodySides{ 0, 1 }; // 기존 side 폴백용 몸체별 반공간이다.
+        bool m_ForcedSingle = false; // 제약 단일 P는 Missing loop도 게시 전 실패로 처리한다.
         bool m_OffsetCopy = false, m_DemoUnmask = false;
         uint32_t m_Demo = 0;
         bool m_DemoPublished = false;

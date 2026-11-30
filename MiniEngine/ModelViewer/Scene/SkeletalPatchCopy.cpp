@@ -1150,9 +1150,9 @@ namespace Viewer
         PreparePatchSkinPipeline();
     }
 
-    // 현재 joint 원점을 GPU pose와 같은 월드로 옮기고 section별 팔레트를 모은다.
+    // 현재 joint 원점과 section 팔레트를 모으고 강제 P가 있으면 순수 선택기에 전달한다.
     SegmentJointSelection SelectSegmentJoint(const ModelInstance& pose, const MeshComponent& component,
-        const SceneTransform& owner, const MeshCutting::CutPlaneData& plane)
+        const SceneTransform& owner, const MeshCutting::CutPlaneData& plane, const ForcedSingleP* forced)
     {
         // 유효 pose의 위치만 읽으며 정점 readback은 하지 않는다.
         if (!pose.HasValidPose() || component.GetDeformBinding().Pose != PoseMode::FollowModel)
@@ -1173,7 +1173,9 @@ namespace Viewer
                 positions[node] = Math::Vector3(jointToWorld
                     * Math::Vector4(Math::Vector3(pose.GetNodeTransforms()[node].GetW()), 1));
         }
-        return SelectSegmentJoint(pose.GetPoseParents(), positions, palettes, plane, model.m_InfluencingJoints);
+
+        // 강제 선택의 자식과 반공간을 재검색 없이 보존한다.
+        return SelectSegmentJoint(pose.GetPoseParents(), positions, palettes, plane, model.m_InfluencingJoints, forced);
     }
 
     enum class RigSelectionReason { Selected, NoHits, NoCandidates, AlreadyBroken, D5 };
@@ -2434,10 +2436,10 @@ namespace Viewer
         throw std::runtime_error("MI4b no crossing sibling pair");
     }
 
-    // 요청 평면에서 교차하는 최상위 P와 자식 방향을 component-local 공간으로 선택한다.
+    // 요청 평면에서 제외 집합을 적용한 최상위 P와 자식 방향을 component-local 공간으로 선택한다.
     static UnionCutRequest SelectMultiCut(const MeshComponent& source, const Math::Matrix4& world,
         const std::vector<NodeId>& parents, const MeshCutting::CutPlaneData& plane,
-        const DetachedEdgeFn& isDetached = {})
+        const DetachedEdgeFn& isDetached = {}, const std::set<uint32_t>& excludedParents = {})
     {
         // 공통 skin frame으로 모든 본 위치와 section 팔레트를 모은다.
         using namespace Math;
@@ -2484,7 +2486,7 @@ namespace Viewer
         }
         CrossingSelectionDiagnostics diagnostics;
         const auto crossings = SelectCrossingJoints(parents, positions, palettes,
-            result.Plane, model.m_InfluencingJoints, isDetached, CutPerf::Quiet() ? nullptr : &diagnostics);
+            result.Plane, model.m_InfluencingJoints, isDetached, CutPerf::Quiet() ? nullptr : &diagnostics, excludedParents);
         for (const auto& crossing : crossings)
         {
             result.Roots.push_back(crossing.NodeId);
@@ -2511,9 +2513,10 @@ namespace Viewer
         return result;
     }
 
-    // 평면과 선택 본을 고정하고 비동기 패치 추출을 요청한다.
+    // 평면과 선택 본을 고정하고 제약 요청은 동일 대상의 남은 P만 추출한다.
     void SkeletalPatchCopy::Request(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
-        SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics)
+        SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
+        const SkeletalPatchRequestConstraints& constraints)
     {
         // 절단 성능 로그의 요청 시작 시각을 기록한다.
         CutPerf::BeginRequest();
@@ -2560,11 +2563,43 @@ namespace Viewer
         m_BreakReady = false;
         m_BonePending = false;
         m_BonePublication = {};
+        m_ForcedSingle = false;
+
+        // 빈 기본값은 기존 경로를 유지하고 제약 요청은 대상 식별자 쌍을 필수로 받는다.
+        const bool constrained = !constraints.ExcludedParents.empty() || constraints.HasForcedSingle
+            || constraints.Owner != InvalidObjectId || constraints.Component != InvalidComponentId;
+        const auto rejectConstraints = [&](const char* reason)
+        {
+            // 추출 전에는 장면 정리 없이 완료와 거절 로그만 기록한다.
+            m_Completed = true;
+            m_BreakReady = false;
+            m_MultiPrepare = false;
+
+            // 이전 요청의 진단 snapshot을 조회하지 않고 기존 거절 형식으로 안전하게 남긴다.
+            WritePatchLogSafely([reason]()
+            {
+                // 사유는 동기 문자열 생성이 끝날 때까지 호출자가 보존한다.
+                return std::string("MAREJ kind=") + reason + " retry=0\n";
+            });
+        };
+        if (constrained && (constraints.Owner == InvalidObjectId || constraints.Component == InvalidComponentId
+            || mode == SkeletalJointMode::Influence))
+        {
+            rejectConstraints("invalid request constraints");
+            return;
+        }
 
         // 기존 offset 복사본은 명시적 진단 옵션에서만 허용한다.
         uint32_t offsetCopy = 0;
         CommandLineArgs::GetInteger(L"skeletal-patch-offset-copy", offsetCopy);
         m_OffsetCopy = offsetCopy != 0;
+
+        // 제약 요청은 원본을 보존하는 실제 절단 경로만 허용한다.
+        if (constrained && m_OffsetCopy)
+        {
+            rejectConstraints("constrained offset copy");
+            return;
+        }
 
         // 시연은 정상 C 경로를 사용하고 unmask 비교는 원본 제거 상태 게시를 생략한다.
         uint32_t unmask = 0;
@@ -2582,8 +2617,8 @@ namespace Viewer
         const GameObject* target = nullptr;
         const MeshComponent* mesh = nullptr;
         RigSelection rig;
-        const bool rigQuery = mode == SkeletalJointMode::Rig && physics && physics->IsSimulationEnabled();
-        if (mode != SkeletalJointMode::Influence && physics && physics->IsSimulationEnabled())
+        const bool rigQuery = !constrained && mode == SkeletalJointMode::Rig && physics && physics->IsSimulationEnabled();
+        if (!constrained && mode != SkeletalJointMode::Influence && physics && physics->IsSimulationEnabled())
             rig = SelectRigSegment(scene, *physics, plane);
         float nearest = FLT_MAX;
         float legacyNearest = FLT_MAX;
@@ -2592,6 +2627,10 @@ namespace Viewer
         for (const auto& object : scene.GetObjects())
             for (const auto& component : object->GetMeshComponents())
             {
+                // 제약 대상 외의 owner와 component는 경계 검사 후보에도 넣지 않는다.
+                if (constrained && (object->GetId() != constraints.Owner || component->GetId() != constraints.Component))
+                    continue;
+
                 // 비교 대상은 등록 여부와 관계없이 기존 경계 구로 검사한다.
                 bool skin = false;
                 for (size_t section = 0; section < component->GetGeometry()->GetSections().size(); ++section)
@@ -2623,9 +2662,9 @@ namespace Viewer
 
         // 기존 선택을 한 번 계산하고 비교와 실제 요청에서 재사용한다.
         const bool influence = mode == SkeletalJointMode::Influence;
-        auto legacy = influence || !legacyTarget ? SegmentJointSelection{}
+        auto legacy = constrained || influence || !legacyTarget ? SegmentJointSelection{}
             : SelectSegmentJoint(*legacyTarget->GetModelInstance(), *legacyMesh, legacyTarget->GetTransform(), plane);
-        if (!influence && physics && physics->IsSimulationEnabled())
+        if (!constrained && !influence && physics && physics->IsSimulationEnabled())
             WritePatchLogSafely([&]
             {
                 // 성공과 실패 모두 owner와 노드 쌍 및 incoming 관절을 한 줄로 기록한다.
@@ -2709,12 +2748,20 @@ namespace Viewer
         // 선택 실패와 compute pose 거절을 구분한다.
         if (!target || !mesh || !Renderer::UseComputePose)
         {
+            // 고정 대상이 없으면 다른 대상으로 바꾸거나 진단 예외를 내지 않는다.
+            if (constrained)
+            {
+                rejectConstraints("constrained target unavailable");
+                return;
+            }
+
+            // 일반 요청의 기존 선택 거절과 진단 동작을 유지한다.
             PatchLog("Skeletal patch rejected: %s\n", !target ? "no skin target" : "compute pose disabled");
             if (diagnostic) throw std::runtime_error("Skeletal patch diagnostic target rejected");
             return;
         }
         auto selected = target == legacyTarget && mesh == legacyMesh ? std::move(legacy)
-            : influence || !legacyAvailable ? SegmentJointSelection{}
+            : constrained || influence || !legacyAvailable ? SegmentJointSelection{}
             : SelectSegmentJoint(*target->GetModelInstance(), *mesh, target->GetTransform(), plane);
 
         // 실제 Rig 선택만 owner와 부모 마스크를 교체하고 Parent 진단 입력은 유지한다.
@@ -2744,9 +2791,17 @@ namespace Viewer
             }
         }
 
-        if ((!influence && selected.NodeId == UINT32_MAX) || !target->GetModelInstance()->HasValidPose()
+        if ((!constrained && !influence && selected.NodeId == UINT32_MAX) || !target->GetModelInstance()->HasValidPose()
             || mesh->GetDeformBinding().Pose != PoseMode::FollowModel)
         {
+            // 제약 요청은 고정 대상의 pose 실패도 재선택 없이 완료로 보고한다.
+            if (constrained)
+            {
+                rejectConstraints("constrained pose unavailable");
+                return;
+            }
+
+            // 기본 요청의 기존 pose 거절과 진단 동작을 유지한다.
             PatchLog("Skeletal patch rejected: no current skin joint pose (frozen or invalid input)\n");
             if (diagnostic) throw std::runtime_error("Skeletal patch diagnostic selection rejected");
             return;
@@ -2756,7 +2811,7 @@ namespace Viewer
         const Matrix4 world(mesh->GetWorldTransform(target->GetTransform()));
 
         // 위상 아일랜드 시각화는 물리 등록과 GPU 절단 및 게시를 건너뛰고 snapshot만 만든다.
-        if (TopologyIslandVizEnabled())
+        if (!constrained && TopologyIslandVizEnabled())
         {
             BuildTopologyIslandViz(*target, *mesh, world, plane);
 
@@ -2772,12 +2827,12 @@ namespace Viewer
         uint32_t multiCut = 0;
         CommandLineArgs::GetInteger(L"skeletal-multi-cut", multiCut);
         UnionCutRequest unionCut;
-        if (multiCut && !influence && !m_OffsetCopy)
+        if ((constrained || multiCut) && !influence && !m_OffsetCopy)
         {
             const Matrix4 sourceWorld(mesh->GetWorldTransform(target->GetTransform()));
             uint32_t unionChecks = 0;
             CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks);
-            if (unionChecks)
+            if (unionChecks && !constrained)
             {
                 unionCut = CheckJointUnion(*mesh, sourceWorld,
                     target->GetModelInstance()->GetPoseParents(), target->GetName());
@@ -2820,9 +2875,37 @@ namespace Viewer
                         return DetachedEdgeReason::Broken;
                     return DetachedEdgeReason::None;
                 };
-                unionCut = SelectMultiCut(*mesh, sourceWorld, parents, plane, isDetached);
+                unionCut = SelectMultiCut(*mesh, sourceWorld, parents, plane, isDetached, constraints.ExcludedParents);
             }
             m_MultiPrepare = unionCut.Roots.size() > 1;
+
+            // 제약 요청의 빈 집합은 원본 등록이나 장면 변경 전에 거절한다.
+            if (constrained && unionCut.Roots.empty())
+            {
+                rejectConstraints("no remaining crossing P");
+                return;
+            }
+
+            // 남은 P가 하나면 자식과 side를 고정하고 segment 탐색과 leaf fallback을 우회한다.
+            if (constrained && !m_MultiPrepare)
+            {
+                const ForcedSingleP forced = constraints.HasForcedSingle ? constraints.ForcedSingle : ForcedSingleP{
+                    unionCut.Roots[0], unionCut.Children[0], unionCut.ChildSides[0] };
+                if (forced.Parent != unionCut.Roots[0])
+                {
+                    rejectConstraints("forced P differs from remaining P");
+                    return;
+                }
+                selected = SelectSegmentJoint(*target->GetModelInstance(), *mesh, target->GetTransform(), plane, &forced);
+                if (selected.NodeId == UINT32_MAX || selected.Kind == SegmentJointKind::Invalid)
+                {
+                    rejectConstraints("invalid forced single P");
+                    return;
+                }
+                m_ForcedSingle = true;
+            }
+
+            // 단일 경로에는 합집합 제출을 넘기지 않고 기본 요청의 기존 폴백도 유지한다.
             if (!m_MultiPrepare)
             {
                 unionCut = {};
@@ -2942,13 +3025,19 @@ namespace Viewer
             const uint32_t other = m_MultiPrepare ? unionCut.Children.front()
                 : selected.Kind == SegmentJointKind::Segment ? selected.ChildNodeId : selected.NodeId;
             const float opposite = Math::Dot(frame * nodes[other].GetW(), plane.WorldPlane);
-            if (!m_MultiPrepare && selected.Kind == SegmentJointKind::Leaf ? std::abs(side) <= 0.001f
-                : std::abs(side) <= 0.001f && std::abs(opposite) <= 0.001f)
+            if (!m_ForcedSingle && (!m_MultiPrepare && selected.Kind == SegmentJointKind::Leaf ? std::abs(side) <= 0.001f
+                : std::abs(side) <= 0.001f && std::abs(opposite) <= 0.001f))
             {
                 PatchLog("SP7e rejected: ambiguous side within 1mm\n");
                 return;
             }
             m_BodySides = { side >= 0 ? 0u : 1u, side >= 0 ? 1u : 0u };
+
+            // 강제 단일 P의 B 방향은 재판정한 부호 대신 요청 snapshot을 따른다.
+            if (m_ForcedSingle)
+                m_BodySides = { 1 - selected.ChildSide, selected.ChildSide };
+
+            // 같은 원본 revision과 component를 이후 게시 검증에도 고정한다.
             m_SourceMesh = mesh->GetId();
             m_SourceRevision = mesh->GetGeometry();
             m_MaskRevision = mesh->GetTriangleMask() ? mesh->GetTriangleMask()->Revision : 0;
@@ -3246,7 +3335,7 @@ namespace Viewer
         m_Plane = plane;
         // 명시한 옵션에서만 별도 합집합 추출을 검증하고 형제 P_i 쌍을 받는다.
         uint32_t unionChecks = 0;
-        if (!m_MultiPrepare && CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks) && unionChecks)
+        if (!constrained && !m_MultiPrepare && CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks) && unionChecks)
             unionCut = CheckJointUnion(*mesh, world, target->GetModelInstance()->GetPoseParents(), m_ModelName);
 
         // 합집합 진단은 형제 평면을 월드로 옮기고 n+1 몸체의 폴백 반공간을 정한다.
@@ -4368,6 +4457,7 @@ namespace Viewer
         m_SkinPaletteErrors.clear();
         m_BodySides = { 0, 1 };
         m_SkinSectionNodes.clear();
+        m_ForcedSingle = false;
         m_BonePending = false;
         m_BonePublication = {};
 
@@ -4937,6 +5027,9 @@ namespace Viewer
                     scene.DeleteObject(m_CopyOwner);
                 m_CopyOwner = 0;
             }
+
+            // 게시 검증을 마친 요청의 강제 단일 P 상태를 해제한다.
+            m_ForcedSingle = false;
         }
 
         // 물리 프레임 뒤에도 진단 복사본은 강체 없이 고정된 월드 배치를 유지해야 한다.
@@ -4959,7 +5052,10 @@ namespace Viewer
             if (m_Diagnostic && m_OffsetCopy)
                 PatchLog("Skeletal patch static placement PASS: no dynamic bodies, offset and gap preserved\n");
             result = m_Result;
+
+            // 완료 반환 전에 요청 전용 상태를 초기화한다.
             m_Completed = false;
+            m_ForcedSingle = false;
             return true;
         }
 
@@ -5138,9 +5234,9 @@ namespace Viewer
         std::vector<uint32_t> MissingLoopParents;
     };
 
-    // 실제 loop를 재라벨하고 다중 Missing 주입도 실패값으로 반환한다.
+    // 실제 loop를 재라벨하고 다중 또는 강제 단일 P의 Missing을 실패값으로 반환한다.
     static RelabelResult RelabelCapLoops(const CutResultEntry& result, SkeletalPatchBuffers& patch,
-        const MeshCutting::CutPlaneData& plane) try
+        const MeshCutting::CutPlaneData& plane, bool forcedSingle = false) try
     {
         // 함수 전체 CPU 시간을 기존 성능 로그 옵션에서만 기록한다.
         CutPerf::Cpu cutPerfCpu("RelabelCapLoops");
@@ -5186,7 +5282,7 @@ namespace Viewer
             if (selected == UINT32_MAX)
             {
                 output.MissingLoopParents.push_back(crossing.Root);
-                if (patch.Crossings.size() > 1)
+                if (patch.Crossings.size() > 1 || forcedSingle)
                 {
                     PatchLog("MI4d2 diagnostic FAIL body=%u missing real loop\n", i + 1);
                     if (output.Failure == LoopFailure::None) output.Failure = LoopFailure::Missing;
@@ -5981,15 +6077,19 @@ namespace Viewer
                 CutPerf::Cpu cutPerfBodies("OnCutResult-classify-compact-submit");
                 try
                 {
-                    // 다중 loop 실패는 게시 전에 거절하고 단일 P의 기존 동작은 유지한다.
+                    // 강제 단일 P의 loop 분류도 요청에서 고정한 B 반공간을 사용한다.
+                    if (m_ForcedSingle && m_SkinPatch->Crossings.size() == 1)
+                        m_SkinPatch->Crossings[0].ChildSide = m_BodySides[1];
+
+                    // 다중·강제 단일 loop 실패는 게시 전에 거절하고 기본 단일 P 동작은 유지한다.
                     uint32_t missing = 0;
                     CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
                     const bool checkMissing = missing && m_BodySides.size() > 2;
                     const auto preparedOwner = m_CopyOwner;
                     const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
                     const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
-                    const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane);
-                    if (m_BodySides.size() > 2 && relabel.Failure != LoopFailure::None)
+                    const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle);
+                    if ((m_BodySides.size() > 2 || m_ForcedSingle) && relabel.Failure != LoopFailure::None)
                     {
                         const char* failure = relabel.Failure == LoopFailure::Missing ? "Missing"
                             : relabel.Failure == LoopFailure::SharedLoop ? "SharedLoop"
@@ -6108,6 +6208,7 @@ namespace Viewer
         m_MultiBefore.clear();
         m_MultiPrepare = false;
         m_MultiConstraints = 0;
+        m_ForcedSingle = false;
 
         // 정리 후 원본 불변성 검사는 owner 식별자만 사용하고 break 입력은 비운다.
         const auto originalOwner = m_Break.Owner;
