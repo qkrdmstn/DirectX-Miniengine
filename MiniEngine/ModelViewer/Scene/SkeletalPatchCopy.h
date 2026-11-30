@@ -271,6 +271,8 @@ namespace Viewer
         size_t m_MultiConstraints = 0;
         // 압축 완료 뒤 스키닝과 break 준비를 이어서 수행한다.
         void FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped);
+        // 미게시 요청의 추출·압축 자원과 준비 상태를 공통으로 폐기한다.
+        void RejectCutResult(Scene& scene, const char* failure);
         // 원본 revision 불일치 시 미게시 결과를 정리하고 취소 여부를 반환한다.
         bool DiscardStaleCutResult(Scene& scene);
         std::shared_ptr<CutResultEntry> m_ReadyCut;

@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 완료(리뷰 지적 없음, CPU 149 PASS; multi-off 기준 로그 3줄 차이는 L1~L4 이후 기준 미작성으로 MA-5 회귀에서 재확인), 기준 master `d6611ae7` (2026-11-27)
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 완료(이 커밋, 2026-11-30), MA-3~MA-6 구현 전
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -101,8 +101,8 @@ struct MultiRetryState
 | 단계 | 개념 |
 | --- | --- |
 | MA-1 | D1 사각형 + D2 분리 필터, 적용 순서, `MASEL` |
-| MA-2 | D3 결과 계약: `RelabelResult`와 예외 지점을 결과 반환으로 바꾸기 |
-| MA-3 | D3 공통 거절 정리와 missing-loop 주입 인자 |
+| MA-2 | D3 loop 결과 계약(`RelabelResult`, cap 모호성→`IslandConflict`) + 첫 `RejectCutResult`: 다중 loop·준비 실패와 기존 stale/batch 거절 정리, 단일 P 동작·강제 skin 실패 PASS 유지 (완료) |
+| MA-3 | D3 잔여 예외 경계: `OnCutResult` null·복사, 두 몸체 `FinishCutResult`, `QueueBreak(s)` + missing-loop 주입 인자 |
 | MA-4 | D4 재시도 1회 + 단일 P 강제 경로 + HUD 거절 사유 |
 | MA-5 | 임의 절단면 테스트 인자(모델 공간 중심·법선·반폭·반높이, 카메라 고정) + 검증 행렬 + uncapped 계측 |
 | MA-6 | (D5 결정 뒤) 기본값 1 전환, 문서·README·CodeMap 동기화 |

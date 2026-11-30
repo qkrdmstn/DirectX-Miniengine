@@ -1,4 +1,4 @@
-﻿#include "SkeletalPatchCopy.h"
+#include "SkeletalPatchCopy.h"
 #include "CutPerfLog.h"
 #include "CommandListManager.h"
 #include "GraphicsCore.h"
@@ -5126,9 +5126,17 @@ namespace Viewer
         return false;
     }
 
+    enum class LoopFailure { None, Missing, SharedLoop, IslandConflict, Exception };
+    struct RelabelResult
+    {
+        LoopFailure Failure = LoopFailure::None;
+        std::vector<uint32_t> Loops;
+        std::vector<uint32_t> MissingLoopParents;
+    };
+
     // 교차점을 포함하는 실제 loop의 테두리 아일랜드를 GPU 분류 전에 재라벨한다.
-    static std::set<uint32_t> RelabelCapLoops(const CutResultEntry& result, SkeletalPatchBuffers& patch,
-        const MeshCutting::CutPlaneData& plane)
+    static RelabelResult RelabelCapLoops(const CutResultEntry& result, SkeletalPatchBuffers& patch,
+        const MeshCutting::CutPlaneData& plane) try
     {
         // 함수 전체 CPU 시간을 기존 성능 로그 옵션에서만 기록한다.
         CutPerf::Cpu cutPerfCpu("RelabelCapLoops");
@@ -5140,6 +5148,7 @@ namespace Viewer
         const auto v = Cross(normal, u);
         std::map<uint32_t, std::vector<std::array<float, 4>>> loops;
         std::set<uint32_t> bad, real;
+        RelabelResult output;
         for (const auto& segment : result.CapSegments)
         {
             if (!segment[2]) continue;
@@ -5163,22 +5172,27 @@ namespace Viewer
             PatchLog("MI4d2 body=%u P=%u child=%u crossingValid=%u crossing=(%g,%g,%g) childSide=%u loop=%u\n",
                 i + 1, crossing.Root, crossing.Child, crossing.Valid, float(crossing.Point.GetX()),
                 float(crossing.Point.GetY()), float(crossing.Point.GetZ()), crossing.ChildSide, selected);
+            output.Loops.push_back(selected);
             if (selected == UINT32_MAX)
             {
+                output.MissingLoopParents.push_back(crossing.Root);
                 if (patch.Crossings.size() > 1)
                 {
                     PatchLog("MI4d2 diagnostic FAIL body=%u missing real loop\n", i + 1);
-                    throw std::runtime_error("MI4d2 missing multi-P loop");
+                    if (output.Failure == LoopFailure::None) output.Failure = LoopFailure::Missing;
                 }
                 continue;
             }
             if (!owners.emplace(selected, i).second)
             {
                 PatchLog("MI4d2 diagnostic FAIL loop=%u shared bodies=%u,%u\n", selected, owners.at(selected) + 1, i + 1);
-                throw std::runtime_error("MI4d2 shared multi-P loop");
+                output.Failure = LoopFailure::SharedLoop;
             }
             real.insert(selected);
         }
+
+        // 모든 후보의 loop를 수집하되 실패하면 원본 아일랜드를 보존한다.
+        if (output.Failure != LoopFailure::None) return output;
 
         // 실제 loop의 자식 side는 B_i, 반대 side는 A로 요청하고 아일랜드 충돌을 함께 검사한다.
         std::vector<std::array<uint32_t, 3>> requests;
@@ -5206,14 +5220,27 @@ namespace Viewer
         if (patch.Crossings.size() > 1 && counts[2])
         {
             PatchLog("MI4d2 diagnostic FAIL conflicting islands=%u; original labels preserved\n", counts[2]);
-            throw std::runtime_error("MI4d2 conflicting multi-P island requests");
+            output.Failure = LoopFailure::IslandConflict;
+            return output;
         }
         patch.Islands = std::move(relabeled);
-        return real;
+        return output;
     }
 
-    // 재라벨한 경계 몸체를 투표하고 leader별 GPU 귀속 표를 만든다.
-    static std::vector<std::array<uint32_t, 2>> DiagnoseCapLoops(const CutResultEntry& result, const IslandLabels& islands,
+    catch (...)
+    {
+        // 할당과 진단 예외도 loop 의미 오류와 구분한 실패값으로 반환한다.
+        return { LoopFailure::Exception, {}, {} };
+    }
+
+    struct CapLoopResult
+    {
+        LoopFailure Failure = LoopFailure::None;
+        std::vector<std::array<uint32_t, 2>> Table;
+    };
+
+    // 재라벨한 경계 몸체를 투표하고 모호한 다중 귀속은 실패값으로 반환한다.
+    static CapLoopResult DiagnoseCapLoops(const CutResultEntry& result, const IslandLabels& islands,
         const std::set<uint32_t>& real, uint32_t bodyCount)
     {
         // 함수 전체 CPU 시간을 기존 성능 로그 옵션에서만 기록한다.
@@ -5294,7 +5321,7 @@ namespace Viewer
         if (bodyCount > 2 && (conflicts || fallback))
         {
             PatchLog("MI4d2 diagnostic FAIL cap conflicts=%u fallback=%u\n", conflicts, fallback);
-            throw std::runtime_error("MI4d2 ambiguous multi-P cap labels");
+            return { LoopFailure::IslandConflict, {} };
         }
 
         // 다중 몸체는 side별 유지 loop 수를 몸체마다 세어 같은 side B1/B2 cap 분리를 기록한다.
@@ -5321,7 +5348,7 @@ namespace Viewer
             }
             PatchLog("MI4d2 same-side B1/B2 cap split=%s\n", split ? "PASS" : "FAIL");
         }
-        return table;
+        return { LoopFailure::None, std::move(table) };
     }
 
     struct SkeletalPatchCopy::BodyCompactJob
@@ -5926,16 +5953,42 @@ namespace Viewer
                 CutPerf::Cpu cutPerfBodies("OnCutResult-classify-compact-submit");
                 try
                 {
-                    // 분류나 압축 실패는 기존 A/B 게시 준비에 전파하지 않는다.
-                    const auto real = RelabelCapLoops(result, *m_SkinPatch, m_Plane);
+                    // 다중 loop 실패는 게시 전에 거절하고 단일 P의 기존 동작은 유지한다.
+                    const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane);
+                    if (m_BodySides.size() > 2 && relabel.Failure != LoopFailure::None)
+                    {
+                        const char* failure = relabel.Failure == LoopFailure::Missing ? "Missing"
+                            : relabel.Failure == LoopFailure::SharedLoop ? "SharedLoop"
+                            : relabel.Failure == LoopFailure::IslandConflict ? "IslandConflict" : "RelabelException";
+                        RejectCutResult(scene, failure);
+                        return true;
+                    }
+                    if (relabel.Failure == LoopFailure::Exception)
+                        throw std::runtime_error("RelabelCapLoops failed");
+
+                    // 실제 loop 집합으로 cap 귀속을 검사한 뒤에만 분류와 압축을 제출한다.
+                    std::set<uint32_t> real(relabel.Loops.begin(), relabel.Loops.end());
+                    real.erase(UINT32_MAX);
                     const auto capLoops = DiagnoseCapLoops(result, m_SkinPatch->Islands, real, uint32_t(m_BodySides.size()));
+                    if (capLoops.Failure != LoopFailure::None)
+                    {
+                        RejectCutResult(scene, "IslandConflict");
+                        return true;
+                    }
                     for (uint32_t side = 0; side < 2; ++side)
-                        ClassifyCutBodies(*inputs[side], m_SkinPatch->Islands, capLoops, side, uint32_t(m_BodySides.size()));
+                        ClassifyCutBodies(*inputs[side], m_SkinPatch->Islands, capLoops.Table, side, uint32_t(m_BodySides.size()));
                     CompactCutBodies(inputs, uint32_t(m_BodySides.size()));
                 }
                 catch (const std::exception& error)
                 {
-                    // 부분 할당 자원도 작업 수명 규칙으로 정리하고 실패를 기록한다.
+                    // 다중 요청의 loop 처리·분류 예외는 side 폴백 없이 공통 거절로 소비한다.
+                    if (m_BodySides.size() > 2)
+                    {
+                        RejectCutResult(scene, error.what());
+                        return true;
+                    }
+
+                    // 단일 P의 부분 할당 자원은 기존 A/B 폴백 규칙으로 정리한다.
                     DiscardBodyCompaction();
                     m_BodyState = PatchBodyState::Failed;
                     WritePatchLogSafely([&error]()
@@ -5960,6 +6013,56 @@ namespace Viewer
         return true;
     }
 
+    // 미게시 요청을 취소하고 loop·준비·기존 거절의 자원과 플래그를 함께 정리한다.
+    void SkeletalPatchCopy::RejectCutResult(Scene& scene, const char* failure)
+    {
+        // 제출된 break는 결과 소비자가 소유하므로 사전 거절에서 건드리지 않는다.
+        if (m_RequestId) return;
+
+        // 추출 fence를 기다리고 숨긴 owner와 압축 작업을 기존 수명 규칙으로 폐기한다.
+        m_Job.Cancel();
+        DiscardPreparedBodies(scene);
+
+        // 원본 mask와 게시 이력은 유지하고 요청 전용 snapshot과 입력만 비운다.
+        m_Removal.clear();
+        m_SkinSnapshots.clear();
+        m_RemainLengthTables.clear();
+        m_PatchBoundaryFlags.clear();
+        m_SkinSectionNodes.clear();
+        m_SkinPaletteErrors.clear();
+        m_Attachments.clear();
+        m_PieceIds.clear();
+        m_PendingDetach = {};
+        m_PendingDetachRoots.clear();
+        m_SourceRevision.reset();
+        m_MaskRevision = 0;
+        m_MultiBreaks.clear();
+        m_MultiBefore.clear();
+        m_MultiPrepare = false;
+        m_MultiConstraints = 0;
+
+        // 정리 후 원본 불변성 검사는 owner 식별자만 사용하고 break 입력은 비운다.
+        const auto originalOwner = m_Break.Owner;
+        m_Break = {};
+        m_Break.Owner = originalOwner;
+        m_Incoming = {};
+        m_BonePublication = {};
+
+        // 완료 알림은 기존 Update에서 한 번 소비하도록 남긴다.
+        m_CutPending = false;
+        m_CutInFlight = false;
+        m_BonePending = false;
+        m_BoundaryWait = 0;
+        m_Completed = true;
+
+        // quiet에서는 문자열 생성까지 생략하며 진단 실패가 완료 상태를 바꾸지 않는다.
+        WritePatchLogSafely([failure]()
+        {
+            // 호출자의 실패 문자열은 동기 로그 생성이 끝날 때까지 유효하다.
+            return std::string("MAREJ kind=") + failure + " retry=0\n";
+        });
+    }
+
     // 원본이 바뀐 미게시 절단은 break 없이 취소하고 숨긴 준비물을 정리한다.
     bool SkeletalPatchCopy::DiscardStaleCutResult(Scene& scene)
     {
@@ -5977,9 +6080,17 @@ namespace Viewer
         }
 
         // 미게시 자원과 준비 상태를 먼저 폐기한 뒤 거절 완료를 기록한다.
-        DiscardPreparedBodies(scene);
-        PatchLog("MI3d discarded before break: source geometry/mask revision mismatch; breakSubmitted=0\n");
-        LogCutResult(scene, "source revision mismatch before break", 0, 0, 0);
+        RejectCutResult(scene, "Stale");
+
+        // 진단 실패가 완료된 거절 경로를 벗어나지 않게 한다.
+        try
+        {
+            PatchLog("MI3d discarded before break: source geometry/mask revision mismatch; breakSubmitted=0\n");
+            LogCutResult(scene, "source revision mismatch before break", 0, 0, 0);
+        }
+        catch (...)
+        {
+        }
         return true;
     }
 
@@ -6073,8 +6184,11 @@ namespace Viewer
         if (!applied)
         {
             const auto preparedOwner = m_CopyOwner;
-            DiscardPreparedBodies(scene);
-            const bool unchanged = m_MultiBefore == ReadOriginalState(scene, *m_Physics);
+            const auto original = std::move(m_MultiBefore);
+            RejectCutResult(scene, "BatchRejected");
+
+            // 요청 snapshot을 비운 뒤에도 원본 mask와 constraint가 보존되었는지 대조한다.
+            const bool unchanged = original == ReadOriginalState(scene, *m_Physics);
             const bool clean = !scene.FindObject(preparedOwner) && !m_CopyOwner
                 && m_PreparedIds.empty() && !m_SkinPatch && !GetBodyResult();
             PatchLog("MI4h2 rejected original/mask/constraint=%s cleanup=%s publish=0 mask=0 constraintDelta=0\n",
@@ -6264,8 +6378,16 @@ namespace Viewer
                 catch (const std::exception& error)
                 {
                     // 실패 원인을 기록하기 전에 owner와 압축 자원 및 준비 상태를 폐기한다.
-                    DiscardPreparedBodies(scene);
-                    LogCutResult(scene, "multi body preparation failed", caps, uncapped, 1);
+                    RejectCutResult(scene, error.what());
+
+                    // 진단 실패가 완료된 거절 경로를 벗어나지 않게 한다.
+                    try
+                    {
+                        LogCutResult(scene, "multi body preparation failed", caps, uncapped, 1);
+                    }
+                    catch (...)
+                    {
+                    }
 
                     // 명시 진단은 주입한 skin 실패에 한해 정리 완료를 검사하고 소비한다.
                     uint32_t fail = 0;
@@ -6276,22 +6398,33 @@ namespace Viewer
                             && !m_BodyJob && !GetBodyResult() && m_BodyState == PatchBodyState::None
                             && m_PreparedIds.empty() && !m_SkinPatch && !m_BreakReady
                             && !m_ReadyCut && !m_ReadyCaps && !m_ReadyUncapped
+                            && !m_Job.IsPending() && !m_CutPending && !m_CutInFlight && !m_BonePending
+                            && m_Removal.empty() && m_SkinSnapshots.empty() && m_Attachments.empty()
+                            && m_PendingDetachRoots.empty() && m_MultiBreaks.empty() && !m_MultiPrepare
                             && original == ReadOriginalState(scene, *m_Physics);
                         PatchLog("MI4h1 forced failure cleanup=%s owner=0 components=0 compact=0 ids=0 skin=0 breakReady=0 original/mask/constraint=unchanged\n",
                             clean ? "PASS" : "FAIL");
-                        if (clean)
+                        if (!clean)
                         {
-                            return;
+                            throw std::runtime_error("MI4h1 forced failure cleanup failed");
                         }
                     }
-                    throw;
+                    return;
                 }
                 catch (...)
                 {
                     // 표준 예외 이외의 실패도 같은 정리와 완료 기록을 보장한다.
-                    DiscardPreparedBodies(scene);
-                    LogCutResult(scene, "multi body preparation failed", caps, uncapped, 1);
-                    throw;
+                    RejectCutResult(scene, "MultiPreparationException");
+
+                    // 진단 실패가 완료된 거절 경로를 벗어나지 않게 한다.
+                    try
+                    {
+                        LogCutResult(scene, "multi body preparation failed", caps, uncapped, 1);
+                    }
+                    catch (...)
+                    {
+                    }
+                    return;
                 }
 
                 // 모든 skin 준비와 원본 revision 검사가 끝난 뒤 batch를 한 번 제출한다.
