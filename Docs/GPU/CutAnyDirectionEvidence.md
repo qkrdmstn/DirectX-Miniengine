@@ -1,6 +1,6 @@
-상태: 진행 중 — CA-1·CA-2 Release 검증 기록(CA-2 최종 재검증 base `ee357a06`, 2026-11-30)
+상태: 진행 중 — CA-6a Release 검증 완료(미커밋, base `ee550a2b`, 2026-12-01); 선행 CA-1·CA-2 기록 보존
 
-# 어떤 방향의 절단도 게시하기 — CA-1·CA-2 근거
+# 어떤 방향의 절단도 게시하기 — 검증 근거
 
 [설계·단계·완료 조건](CutAnyDirection.md)의 CA-1·CA-2 상세 기록이다. 후속 단계 완료를 뜻하지 않는다.
 
@@ -137,3 +137,24 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
 - 조건 7 A/B(A·B·Demo2 × MA 기본·`-skeletal-multi-cut 0`, 기준 exe `CA2-Review-Fixes\BaselineExe`): MASEL·선택·MI·게시 diff 모두 0, 6쌍 exit 0.
 - CutVariety `-Set All`: 33사례/43요청 PASS 20 / REJECTED 23 / CRASH 0 / DIAG-MISSING 0, 이전과 동일. 사유는 이전과 1건만 다르다: X09-knee-then-thigh#2 `P=0 pending` → `Incoming not OK`(허용). 사유 분포: uncapped 다수, Missing 1, P=0 pending 10, Incoming not OK 2. 목록은 `variety-rejections.txt`.
 - CutAnywhere: PASS 12 / FAIL 2(Xbot 09·10 `MI4h1 transformed selection mismatch`, 기존) / REJECTED 6 / EXPECTED-REJECT 1 / CRASH 0, 이전과 동일. 이전과 다른 값은 CesiumMan-07 3번째 요청 `uncapped 14` → `12`(거절 분류 동일).
+
+## CA-6a loop-local crossing (2026-12-01, 미커밋, base `ee550a2b`)
+
+- 환경: Release/x64, NVIDIA GeForce MX450, driver `32.0.15.9186`. 새 빌드·실행·CSV·디버그 출력은 `%TEMP%CA6a-20261201`에 보존했다. 작업 폴더는 `MiniEngine/ModelViewer`, ModelViewer는 순차 실행했다.
+- 빌드: 새 Output/Intermediate에서 Jolt·MiniPhysics 포함 전체 빌드 exit 0(181.2초), 리뷰 보완 후 빌드 exit 0(40.5초). 지정 build.lock을 사용·제거했다. 독립 리뷰의 Rank4 대형 입력 이중 순회 지적은 Link와 같은 4096 선분 제한으로 해소했다.
+- 기본 0인 `-cap-loop-local-cross 1`만 Link/Rank 교차 판정을 바꾼다. off는 추가 dispatch 0이며 Static에도 같은 설정을 적용한다. CPU 임시 진단·addedBits·파일 덤프를 제거하고 GPU cap 선분의 MACROSSL/MACROSSP만 추가했다.
+- off 회귀 8종 8/8 PASS, FAIL·D3D12 ERROR/CORRUPTION 0. 조건 7 A/B·Demo2 × 기본/legacy 6쌍 모두 exit 0, MASEL·선택/side·MI·게시 24항목 diff 0(이전 AB 정규화 방법 그대로).
+- CPU: SkeletalPatchTests 192, CrossingComponentsTests 257, WeldedEdgeTopologyTests, LatticeTopologyTests 2011 모두 PASS. 기존 MeshCutting CPU 테스트에 Link/Rank 셰이더 직접 검사는 없으며 GPU 실행으로 검증했다.
+
+| All 33사례/43요청 (cap 옵션 1) | PASS | REJECTED | CRASH / 진단 누락 | 실험 대비 class·reason diff |
+| --- | ---: | ---: | --- | ---: |
+| ma-comp-extract 0 | 22 | 21 | 0 / 0 | 0 (ExpOff 22/21과 동일) |
+| ma-comp-extract 1 | 31 | 12 | 0 / 0 | 0 (ExpOn 31/12와 동일) |
+
+- comp 0 거절: uncapped 9(7×2·15×2·86×2·6×1·10×2), Missing 1, P=0 pending 7, Incoming not OK 2, IslandConflict 2. comp 1: Missing 1, Incoming not OK 3, P=0 pending 6, IslandConflict 2. X02/X03은 comp 1에서도 uncapped 0 뒤 IslandConflict가 남는다(CA-4c).
+- 같은 Static `-debug 1 -cut 1 -physics-query-exit 300 -cut-validate 1`: 기준/off/on 모두 exit 0, segments=8, cap loops=1, uncapped=0, error=0, badBoundaryMask=0. capRounds/Marked/Removed/MaxLoop/MappedLoops=2/6/5/8/0 모두 동일; on의 cap 수 증감 0.
+- 두 옵션 on + `-debug 1` Vertical 10사례/12요청: PASS 10 / REJECTED 2 / CRASH 0 / 진단 누락 0, D3D12 ERROR/CORRUPTION 0. 일반 All은 기본 debug 0이며 debug 회귀·Static·Vertical에서 실제 디버그 문자열을 수집했다.
+- GPU 진단: comp 1 Xbot-V1의 cross-loop 7쌍·교차점 13개를 재현했고 uncapped=0, SKINSTALE=0으로 게시했다. 임시 CPU/GPU 선분 덤프 파일은 생성되지 않았다.
+- 기존 DXGI #80·D3D12 WARNING #974/#1008 및 빌드의 pwsh.exe 누락 메시지는 유지됐다(이전 CA2 빌드에도 있음). 외부 디버그 helper의 종료 직후 process 소멸 대기 부족으로 runner가 한 번 중단돼 대기를 추가한 뒤 회귀 8종을 다시 완료했다. 앱 크래시는 아니었다.
+- 추가 Xbot-V1 off 대조(기준/신규 각 2회): 원시 MALOOP leader·bad=1 그룹 구성은 같은 exe의 반복에서도 변했다. bit별 선분 수는 모두 동일(첫 시도 bad 0/1/4=19/86/190, cap 완료 19, uncapped 276; 재시도 bad 0/1=21/88, cap 완료 21, uncapped 88). mask·failed-ear·최종 사유도 같으며 원문·집계 JSON을 off-cross-*에 보존했다.
+- ModelViewer 잔류 프로세스·build.lock 없음, `git diff --check` 통과. Intermediate 삭제는 자동 승인 검토가 절대 경로 재귀 삭제를 `blocked by policy`로 거절하여 미수행했다. `%TEMP%CA6a-20261201Intermediate`가 남아 있으며 Output의 새 exe·CPU 실행 파일·로그도 보존했다.

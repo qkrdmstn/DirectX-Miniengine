@@ -5661,6 +5661,80 @@ namespace Viewer
         });
     }
 
+    // GPU cap 선분으로 loop별 형상과 loop 사이의 proper 교차 수를 기록한다.
+    static void LogCapCrossings(const CutResultEntry& result, uint64_t request, uint32_t attempt) noexcept
+    {
+        // 명시적으로 켠 loop 진단에서만 readback 선분을 분석한다.
+        if (!g_MALoopDiagnostics || CutPerf::Quiet())
+            return;
+
+        // 로그 실패가 절단 결과 처리에 영향을 주지 않도록 보호한다.
+        WritePatchLogSafely([&]()
+        {
+            // active 선분을 모으고 loop별 길이와 2D 범위를 센다.
+            struct Seg
+            {
+                uint32_t Loop;
+                float P[4];
+            };
+            std::vector<Seg> segs;
+            struct LoopInfo
+            {
+                float Perim = 0;
+                uint32_t Count = 0;
+                float Min[2] = { 1e30f, 1e30f }, Max[2] = { -1e30f, -1e30f };
+                uint32_t Bad = 0;
+            };
+            std::map<uint32_t, LoopInfo> info;
+            for (const auto& segment : result.CapSegments)
+            {
+                if (!(segment[2] & 1))
+                    continue;
+                Seg s{ segment[1], {} };
+                std::memcpy(s.P, segment.data() + 4, sizeof(s.P));
+                segs.push_back(s);
+                auto& loop = info[s.Loop];
+                loop.Bad |= segment[3];
+                loop.Perim += std::hypot(s.P[2] - s.P[0], s.P[3] - s.P[1]);
+                ++loop.Count;
+                for (int k = 0; k < 2; ++k)
+                {
+                    loop.Min[k] = std::min({ loop.Min[k], s.P[k], s.P[2 + k] });
+                    loop.Max[k] = std::max({ loop.Max[k], s.P[k], s.P[2 + k] });
+                }
+            }
+            for (const auto& l : info)
+                PatchLog("MACROSSL request=%llu attempt=%u loop=%u bad=%u segments=%u perim=%.4f size=(%.4f,%.4f) bbox=(%.4f,%.4f)-(%.4f,%.4f)\n",
+                    static_cast<unsigned long long>(request), attempt, l.first, l.second.Bad,
+                    l.second.Count, l.second.Perim, l.second.Max[0] - l.second.Min[0], l.second.Max[1] - l.second.Min[1],
+                    l.second.Min[0], l.second.Min[1], l.second.Max[0], l.second.Max[1]);
+
+            // LinkBoundaryCS Crossing과 같은 외적 판정으로 loop 쌍별 proper 교차 수를 센다(epsilon 1e-5 근사).
+            std::map<std::pair<uint32_t, uint32_t>, uint32_t> pairs;
+            const float epsilon = 1e-5f;
+            for (size_t i = 0; i < segs.size(); ++i)
+                for (size_t j = i + 1; j < segs.size(); ++j)
+                {
+                    if (segs[i].Loop == segs[j].Loop)
+                        continue;
+                    const float ax = segs[i].P[0], ay = segs[i].P[1], bx = segs[i].P[2], by = segs[i].P[3];
+                    const float cx = segs[j].P[0], cy = segs[j].P[1], dx = segs[j].P[2], dy = segs[j].P[3];
+                    // 두 평면 벡터의 외적으로 proper 교차 부호를 계산한다.
+                    const auto cross = [](float ux, float uy, float vx, float vy) { return ux * vy - uy * vx; };
+                    const float x = cross(bx - ax, by - ay, cx - ax, cy - ay), y = cross(bx - ax, by - ay, dx - ax, dy - ay);
+                    const float z = cross(dx - cx, dy - cy, ax - cx, ay - cy), w = cross(dx - cx, dy - cy, bx - cx, by - cy);
+                    const float eps = epsilon * std::max(std::hypot(bx - ax, by - ay), std::hypot(dx - cx, dy - cy));
+                    const bool proper = ((x > eps && y < -eps) || (x < -eps && y > eps)) && ((z > eps && w < -eps) || (z < -eps && w > eps));
+                    if (proper)
+                        ++pairs[{ std::min(segs[i].Loop, segs[j].Loop), std::max(segs[i].Loop, segs[j].Loop) }];
+                }
+            for (const auto& p : pairs)
+                PatchLog("MACROSSP request=%llu attempt=%u loopA=%u loopB=%u crossings=%u\n",
+                    static_cast<unsigned long long>(request), attempt, p.first.first, p.first.second, p.second);
+            return std::string();
+        });
+    }
+
     enum class LoopFailure { None, Missing, SharedLoop, IslandConflict, Exception };
     struct RelabelResult
     {
@@ -6479,6 +6553,7 @@ namespace Viewer
 
         // Missing 재시도나 조기 거절 전에 이 요청·시도의 원본 cap 진단을 남긴다.
         LogCapDiagnostics(result, m_Retry.Index, m_Retry.Attempt);
+        LogCapCrossings(result, m_Retry.Index, m_Retry.Attempt);
 
         // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
         if (!CutPerf::Quiet())

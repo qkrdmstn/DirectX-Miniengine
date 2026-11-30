@@ -1,4 +1,4 @@
-상태: 진행 중 — CA-3a2b(이 커밋) MACOMP 교차 성분 진단 구현·검증 완료(2026-12-01); 선행 CA-2 `41a47b2d`, CA-1 `485aca98`, CA-3a1 `25755bcf`, CA-3a2 `4d863e06`, CA-3a1b `ee357a06`; 회귀 8종 PASS
+상태: 진행 중 — CA-6a 구현·검증 완료(미커밋, base `ee550a2b`, 2026-12-01); CA-3a2b 완료, 회귀 근거는 Evidence 참조
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
@@ -8,13 +8,11 @@
 
 - 판단 기준: Static 절단이 게시하는 평면(위치·방향·크기, 연속 절단 포함)은 스켈레탈에서도 게시한다. 관절 있는 조각은 ragdoll B, 관절 없는 조각은 독립 조각이다. Static과 결과가 다른 경우는 결함으로 단계에 넣는다.
 - Static 동등성: Static은 교선이 사각형을 벗어나면 그 메시 절단 전체를 거절하고, uncapped여도 구멍 난 채 게시한다. D3의 사각형 기준(사각형 안 교차 성분 + 기존 패치와 겹치는 성분)은 Static 게시 경우를 모두 포함하므로 유지한다. 목표는 uncapped 0 게시이며, 잔존 사례는 D6의 미결 사항이다.
-
 - 대상: 세로·길이 방향, 기울인 평면, CesiumMan 가슴·목·허벅지, 이미 잘린 조각을 다시 자르는 연속 절단.
 - 사각형 안에서 평면이 지나간 곳은 모두 잘린다.
 - 단면 loop를 가짜로 drop해 지나간 단면을 이어 붙이지 않는다.
 - 상체 가로 절단(MA 행렬 03, 척추+양팔)에서 평면이 팔을 지나면 팔도 잘린다.
 - MI 조상 중복 제거로 P가 척추 하나만 남아 팔이 통째로 상체를 따라가는 동작과 Xbot 03 게시의 팔 단면 loop drop은 잘못된 동작이다.
-- 시험 세트(2026-11-30, master `87b5aeca`): 세로 10건은 전부 거절, 다양한 절단 23건(31요청) 중 9요청이 거절됐다. 크래시는 0이다.
 - 기반: [MA](MultiBoneCutAnywhere.md)(후보 선택·무변경 거절), [MI](MeshIslandMultiBoneCut.md)(격자 섬 판정), [AR](AttachedPatchRecut.md)(독립 Static 조각).
 
 ## 원인 (조사 메모 요약, Codex 2026-11-30)
@@ -62,9 +60,7 @@
 - 성립 조건: 원본이 닫힌 다양체이고 평면이 일반 위치에 있어야 한다. 이때 평면을 건너는 패치 경계 변은 이웃 삼각형도 교차 성분에 들어와 패치 안쪽이 된다. 이것이 cap 성공까지 보장하지는 않는다(D6).
 - 사각형 밖에서만 평면에 걸리고 (b)에도 해당하지 않는 부위는 자르지 않는다. MA D1의 뜻을 유지한다.
 - 비용: Xbot 약 49k 삼각형의 CPU 부호 계산 시간·메모리를 CA-3a에서 재고 기존 GPU 거리 경로(`IslandDistanceCS`)와 비교한다.
-- MACOMP(`CrossingSnapshot::Analyze`, `-ma-loop-diag 1`)는 CPU 예측이다. 1e-5 경계 근처에서는 strict/onEdge/touch 수가 GPU와 몇 개 다를 수 있다.
-  - `inRect`는 추출(1단계) 사각형 기준이며 2단계 패치 절단은 무한 사각형을 쓴다. 필드에 `valid=`·`invalid=`가 있다.
-  - 메인 스레드에서 동기 실행되므로 CutPerf 시간은 옵션을 끄고 잰다.
+- MACOMP(`CrossingSnapshot::Analyze`, `-ma-loop-diag 1`)는 CPU 예측으로 1e-5 경계에서 GPU와 몇 개 다를 수 있다. `inRect`는 추출 사각형 기준(패치 절단은 무한 평면)이며 성능 측정 때 끈다.
 
 **D4. 관절 anchor로 조각의 주인을 정하고, 관절 없는 분리 조각은 독립 Static으로 떨어뜨린다.**
 - 연결 판정
@@ -95,7 +91,10 @@
 - NDC식 "생성 조각과 새 복사본을 합친 뒤 자르기"는 이번 범위가 아니다.
 
 **D6. 남는 cap 실패는 D1 진단을 근거로 고친다.**
-- bad=2 판정을 CPU와 GPU에서 맞추고, ear 실패 loop를 보정한다. 대상은 D3 이후에도 uncapped가 남는 사례뿐이다.
+- Xbot의 Beta_Joints/Beta_Surface shell이 서로 파고들어 cross-loop 교차가 bad=4 → uncapped가 된다.
+- CA-6a `-cap-loop-local-cross 1`(기본 0)은 Static·Skeletal 공통으로 같은 loop의 proper 교차만 bit 4로 거절한다.
+- CA-4c 뒤 `-ma-comp-extract`와 함께 기본 on으로 전환한다. 그 전에는 X03 IslandConflict가 남는다. bad=2·ear 실패는 후속 보정한다.
+- 겹치는 shell의 소유권 위험(`RelabelCapLoops`의 `SmallestContainingLatticeLoop` / `DiagnoseCapLoops` 투표)은 기본 on 전에 CA-4c에서 해결해야 한다.
 - 목표는 uncapped 0 게시다. 미결: CA-6 뒤에도 남는 사례가 있으면 MA-5f 거절 유지 대 구멍 채 게시(Static 동등)를 사용자 결정으로 올린다. 이는 MA-5 D5(a) 변경이며, 결정 전에는 거절 안전장치를 유지한다.
 
 **D7. 중첩 P**
@@ -126,7 +125,8 @@
 | CA-4g | 게시 통합(mask 1회·P=0 경로·최종 집합 적용) |
 | CA-5a | 공통 요청 진입점 |
 | CA-5b | 재절단 순서·부분 성공 기록 |
-| CA-6 | 남은 cap 실패 보정(D1 근거), 잔존 uncapped는 D6 사용자 결정 |
+| CA-6a | loop 내부 교차만 bad=4 판정(기본 off), GPU MACROSSL/MACROSSP 진단 |
+| CA-6 | 남은 cap 실패 보정, 잔존 uncapped는 D6 사용자 결정 |
 | CA-7a | Static 대조 runner: 요청 순간 posed 전체 메시를 Static으로 굽기 → 같은 평면 목록을 `RequestAll`로 순차 제출 → 연결 성분 수로 정규화해 "Static 게시 => skeletal 게시" 비교; cap-loop·uncapped·failed-ear는 보조 |
 | CA-7b | 시험 세트 3종·기존 회귀 재실행·문서·기본값 확인, Static 대비 차이는 해당 단계 결함으로 추적 |
 

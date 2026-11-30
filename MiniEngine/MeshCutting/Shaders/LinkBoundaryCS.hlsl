@@ -1,5 +1,10 @@
 #include "CutCommon.hlsli"
 
+// 기존 pass 상수로 loop 내부 교차 판정 옵션을 전달한다.
+cbuffer Pass : register(b1) {
+    uint LoopLocalCross;
+};
+
 // 주변 9셀과 실제 거리로 끝점의 유일한 상대를 찾는다. 해시 충돌은 좌표 검사로 거른다.
 
 // 현재 끝점과 같은 위치에 있는 다른 선분의 끝점이 한개 있는지 확인
@@ -84,8 +89,13 @@ uint Crossing(uint i, uint count)
         
         // 두 선분을 서로 교차 검사
         bool proper = ((x > eps && y < -eps) || (x < -eps && y > eps)) && ((z > eps && w < -eps) || (z < -eps && w > eps));
+        // 옵션을 켜면 leader 확정 뒤 Rank에서 같은 loop 교차만 판정한다.
         if (proper)
+        {
+            if (LoopLocalCross != 0)
+                continue;
             return 4;
+        }
         
         // 거리가 epslion보다는 가깝지만 교차는 아닌 상황
         risk |= 2;

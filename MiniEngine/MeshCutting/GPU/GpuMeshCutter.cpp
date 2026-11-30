@@ -33,6 +33,7 @@ namespace MeshCutting
         uint16_t CapTextureTable;
         uint32_t CapThreads = 512;  // 5060 Ti 측정(CutPerformanceComparison.md 8절)에서 모든 사례가 256보다 빠름
         bool Initialized = false;
+        bool CapLoopLocalCross = false;
         // 공유 root로 clip·경계·cap 각 단계를 초기화한다.
         void Initialize()
         {
@@ -101,6 +102,13 @@ namespace MeshCutting
             const uint32_t bits = value & 0x80000000 ? value ^ 0x80000000 : ~value;
             float result; std::memcpy(&result, &bits, 4); return result;
         }
+    }
+
+    // Static과 Skeletal이 공유하는 loop 내부 교차 판정 옵션을 설정한다.
+    void SetCapLoopLocalCross(bool enabled)
+    {
+        // 이후 제출하는 절단 작업의 Link 및 Rank 단계에 적용한다.
+        CapLoopLocalCross = enabled;
     }
 
     // 지원하는 단면 스레드 수만 허용하고 초기화 후 변경을 막는다.
@@ -711,7 +719,8 @@ namespace MeshCutting
         compute.SetConstant(1, 0, 3);
         dispatch(1, c.MaxSegments * 2);
 
-        // 각 선분의 끝점 연결
+        // 각 선분의 끝점을 연결하며 기존 pass 상수로 교차 판정 옵션을 전달한다.
+        compute.SetConstant(1, 0, CapLoopLocalCross ? 1u : 0u);
         dispatch(2, c.MaxSegments);
 
         // 각 루프마다 대표 선분 지정, 상태 전파 (pointer jumping)
@@ -722,6 +731,16 @@ namespace MeshCutting
             compute.SetConstant(1, 0, 1);
             dispatch(3, c.MaxSegments);
         }
+        // 옵션을 켠 경우에만 같은 loop 교차를 판정하고 bit 4를 loop 전체에 전파한다.
+        if (CapLoopLocalCross)
+        {
+            compute.SetConstant(1, 0, 4);
+            dispatch(3, c.MaxSegments);
+            compute.SetConstant(1, 0, 5);
+            dispatch(3, c.MaxSegments);
+        }
+
+        // 교차 판정·전파는 경계 시간에 포함하고 옵션 off의 기존 측정 위치는 유지한다.
         graphics.InsertTimeStamp(job->Queries.Get(), 2);
 
         // 귀 클리핑이 연결 정보를 변경하기 전에 확정 leader와 출처를 보존한다.

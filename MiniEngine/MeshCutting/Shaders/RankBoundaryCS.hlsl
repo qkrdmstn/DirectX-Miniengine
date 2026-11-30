@@ -17,6 +17,54 @@ void main(uint3 id : SV_DispatchThreadID)
     if (i >= segmentCount)
         return;
     
+    // 같은 루프 안의 두 선분이 서로 교차하면 대표 선분의 bad에 4를 켠다.
+    if (Commit == 4)
+    {
+        // Link가 이미 거절한 대형 경계는 이중 순회하지 않는다.
+        if (segmentCount > 4096)
+            return;
+
+        // 살아 있는 선분과 같은 leader의 선분만 교차 검사한다.
+        if (Ring.Load(i * 128 + 108) == 0)
+            return;
+        uint leader = Ring.Load(i * 128 + 48);
+        float2 a = Point2(i), b = asfloat(Ring.Load2(i * 128 + 32));
+        for (uint j = 0; j < segmentCount; j++)
+        {
+            if (j == i || Ring.Load(j * 128 + 108) == 0 || Ring.Load(j * 128 + 48) != leader)
+                continue;
+            // 끝점 접촉을 제외하고 같은 leader의 proper 교차만 판정한다.
+            float2 c = Point2(j), d = asfloat(Ring.Load2(j * 128 + 32));
+            if (any(max(a, b) < min(c, d) - Epsilon) || any(max(c, d) < min(a, b) - Epsilon))
+                continue;
+            if (min(min(length(a - c), length(a - d)), min(length(b - c), length(b - d))) <= Epsilon)
+                continue;
+            float x = Cross2(b - a, c - a), y = Cross2(b - a, d - a), z = Cross2(d - c, a - c), w = Cross2(d - c, b - c);
+            float eps = Epsilon * max(length(b - a), length(d - c));
+            bool proper = ((x > eps && y < -eps) || (x < -eps && y > eps)) && ((z > eps && w < -eps) || (z < -eps && w > eps));
+            if (proper)
+            {
+                uint previous;
+                Ring.InterlockedOr(leader * 128 + 52, 4, previous);
+                return;
+            }
+        }
+        return;
+    }
+
+    // 대표 선분에 모인 교차 비트를 루프의 모든 선분에 전달한다.
+    if (Commit == 5)
+    {
+        if (Ring.Load(i * 128 + 108) == 0)
+            return;
+        uint leader = Ring.Load(i * 128 + 48);
+        // 대표의 bad는 Commit 4에서 확정했으므로 읽기 전용으로 유지한다.
+        if (i == leader)
+            return;
+        Ring.Store(i * 128 + 52, Ring.Load(i * 128 + 52) | (Ring.Load(leader * 128 + 52) & 4));
+        return;
+    }
+
     // 귀 클리핑 뒤 완료 비트를 진단 active의 상위 비트에 보존한다.
     if (Commit == 3)
     {

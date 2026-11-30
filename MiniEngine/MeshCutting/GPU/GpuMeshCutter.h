@@ -11,6 +11,8 @@ namespace MeshCutting
 {
     // 초기화 전에 단면 셰이더의 스레드 그룹 크기를 선택한다.
     void SetCapThreads(uint32_t threads);
+    // Static과 Skeletal 공통 절단에서 loop 내부 교차만 거절할지 설정한다.
+    void SetCapLoopLocalCross(bool enabled);
     // 현재 선택한 단면 셰이더의 스레드 그룹 크기를 반환한다.
     uint32_t GetCapThreads();
 

@@ -112,6 +112,11 @@ namespace
         // 원본 토큰의 MA 값 누락을 검사하고 네 평면 인자를 함께 검증한다.
         void Parse()
         {
+            // 공통 GPU 절단의 loop 내부 교차 판정은 명시한 값 1에서만 켠다.
+            uint32_t loopLocalCross = 0;
+            CommandLineArgs::GetInteger(L"cap-loop-local-cross", loopLocalCross);
+            MeshCutting::SetCapLoopLocalCross(loopLocalCross == 1);
+
             // loop 진단은 평면 지정 여부와 무관하게 명시한 값 1에서만 켠다.
             uint32_t loopDiagnostics = 0;
             CommandLineArgs::GetInteger(L"ma-loop-diag", loopDiagnostics);
