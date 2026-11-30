@@ -290,8 +290,8 @@ public:
         if (m_RecutRepro)
             return m_RecutApplied[1] && !m_RecutFailed[0] && !m_RecutFailed[1] ? 0 : 1;
 
-        // break 진단의 경계 FAIL을 기존 자동 판정과 함께 종료 코드에 반영한다.
-        if (m_SkeletalPatchBreakChecks && m_SkeletalPatchCopy.HasBoundaryCheckFailure())
+        // break 진단과 patch-check 진단의 경계 FAIL을 기존 자동 판정과 함께 종료 코드에 반영한다.
+        if ((m_SkeletalPatchBreakChecks || m_SkeletalPatchChecks) && m_SkeletalPatchCopy.HasBoundaryCheckFailure())
         {
             return 1;
         }

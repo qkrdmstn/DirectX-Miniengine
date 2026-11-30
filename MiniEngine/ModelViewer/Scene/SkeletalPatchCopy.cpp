@@ -2333,8 +2333,11 @@ namespace Viewer
     // 형제 분기의 합집합과 자손이 있는 단일 본의 기존 마스크 경로를 GPU 출처 목록으로 대조한다.
     // 검증한 형제 쌍을 실제 다중 P 절단 진단 요청으로 반환한다.
     static UnionCutRequest CheckJointUnion(const MeshComponent& source, const Math::Matrix4& world,
-        const std::vector<NodeId>& parents, const std::string& modelName)
+        const std::vector<NodeId>& parents, const std::string& modelName, bool detachedBefore)
     {
+        // 이전 절단 이력이나 제거 mask가 있을 때만 빈 집합을 정상으로 건너뛴다.
+        const bool cutBefore = detachedBefore || source.GetTriangleMask() != nullptr;
+
         // 제출 pose의 component-local 본 위치와 section 팔레트를 모은다.
         using namespace Math;
         const auto& input = *source.GetGeometry();
@@ -2358,6 +2361,7 @@ namespace Viewer
         }
 
         // 각 선분 중점 높이의 무한 평면에서 MI-4a가 고른 형제 P 둘을 찾는다.
+        uint32_t skippedPairs = 0;
         for (uint32_t child = 0; child < parents.size(); ++child)
         {
             if (parents[child] == UINT32_MAX)
@@ -2384,6 +2388,7 @@ namespace Viewer
                         SafeDiagnosticNodeName(modelName, second).c_str(), parents[first], float(center.GetY()));
                     const std::vector<std::vector<uint32_t>> cases = {{first}, {second}, {first, second}, {first, second, first}};
                     std::set<uint32_t> separate;
+                    bool skipEmpty = false;
                     for (const auto& roots : cases)
                     {
                         // 합집합 경로에 같은 평면과 본 집합을 GPU 작업으로 제출한다.
@@ -2402,10 +2407,24 @@ namespace Viewer
                         const std::set<uint32_t> actual(patch->Triangles.begin(), patch->Triangles.end());
                         if (roots.size() == 1)
                             separate.insert(actual.begin(), actual.end());
+                        else if (cutBefore && separate.empty() && actual.empty())
+                        {
+                            // 이미 절단되어 단일 P 집합이 모두 비었으면 합집합 대조를 건너뛴다.
+                            PatchLog("MI4b SKIP empty separate sets P=%u,%u parent=%u\n", first, second, parents[first]);
+                            skipEmpty = true;
+                            break;
+                        }
                         else if (actual != separate || actual.empty())
                             throw std::runtime_error("MI4b union differs from separate P sets");
                         PatchLog("MI4b union roots=%zu P=%u,%u parent=%u tris=%u GPU==CPU PASS duplicates=0\n",
                             roots.size(), first, second, parents[first], result.PatchTriangles);
+                    }
+
+                    // 건너뛴 쌍은 단일 본 대조도 하지 않고 다음 후보로 넘어간다.
+                    if (skipEmpty)
+                    {
+                        ++skippedPairs;
+                        continue;
                     }
 
                     // 자손이 있는 본에서 기존 단일 선택과 같은 팔레트 마스크를 만든다.
@@ -2446,6 +2465,13 @@ namespace Viewer
                     return { plane, { first, second }, { crossing[a].ChildNodeId, crossing[b].ChildNodeId },
                         { crossing[a].ChildSide, crossing[b].ChildSide } };
                 }
+        }
+
+        // 모든 쌍이 이미 절단되어 건너뛰어졌으면 진단은 절단 결과를 바꾸지 않고 빈 값을 반환한다.
+        if (skippedPairs)
+        {
+            PatchLog("MI4b SKIP all pairs already cut skipped=%u\n", skippedPairs);
+            return {};
         }
 
         // 교차하는 형제 쌍을 찾지 못하면 진단 실패를 기록하고 보고한다.
@@ -2530,8 +2556,72 @@ namespace Viewer
         return result;
     }
 
-    // HUD의 마지막 거절은 보존하고 사용자 사각형과 제약 대상의 남은 P를 고정해 추출한다.
+    // owner의 분리 이력이 하나라도 있으면 이전에 절단된 메시로 본다.
+    bool SkeletalPatchCopy::HasDetachHistory(ObjectId owner) const
+    {
+        // 이력 기록 중 같은 owner가 있는지 찾는다.
+        return std::any_of(m_DetachHistory.begin(), m_DetachHistory.end(),
+            [&](const DetachRecord& record) { return record.Owner == owner; });
+    }
+
+    // 요청 본문의 예외를 거절로 바꾸고 요청 상태를 되돌린다. 진단 요청은 실패 횟수만 올린다.
     void SkeletalPatchCopy::Request(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
+        SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
+        const SkeletalPatchRequestConstraints& constraints)
+    {
+        // 본문을 실행하고 std::exception은 사유 문자열로 변환한다.
+        std::string reason;
+        try
+        {
+            RequestBody(scene, requestedPlane, diagnostic, mode, diagnosticCase, physics, constraints);
+            return;
+        }
+        catch (const std::exception& error)
+        {
+            try
+            {
+                reason = std::string("exception: ") + error.what();
+            }
+            catch (...)
+            {
+                reason = "exception";
+            }
+        }
+        catch (...)
+        {
+            reason = "exception: unknown";
+        }
+
+        // 제출된 job과 준비 상태를 모두 취소하고 한 번의 최종 거절로 기록한다.
+        // 이미 저장한 거절 사유는 덮어쓰지 않고, 정리 중 예외도 밖으로 내보내지 않는다.
+        try
+        {
+            const bool keepReason = m_Retry.ReasonStored;
+            m_Job.Cancel();
+            DiscardBodyCompaction();
+            m_ReadyCut.reset();
+            m_ReadyCaps = m_ReadyUncapped = 0;
+            m_BreakReady = false;
+            m_SkinPatch.reset();
+            m_PreparedIds.clear();
+            m_MultiPieces.clear();
+            FinishRejectedRequest(reason.c_str(), keepReason);
+            PatchLog("MAEXC request rejected: %s\n", reason.c_str());
+        }
+        catch (...)
+        {
+            m_Completed = true;
+            m_BreakReady = false;
+            m_CutPending = m_CutInFlight = false;
+        }
+
+        // 진단 요청은 예외를 다시 던지지 않고 종료 코드용 실패 횟수로 알린다.
+        if (diagnostic)
+            ++m_BoundaryFailed;
+    }
+
+    // HUD의 마지막 거절은 보존하고 사용자 사각형과 제약 대상의 남은 P를 고정해 추출한다.
+    void SkeletalPatchCopy::RequestBody(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
         SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
         const SkeletalPatchRequestConstraints& constraints)
     {
@@ -2570,6 +2660,7 @@ namespace Viewer
         }
 
         m_Retry.Restarting = false;
+        m_Retry.ReasonStored = false;
         m_Retry.Plane = requestedPlane;
 
         // 새 추출이 이전 완료 알림과 절단 결과를 소비하지 않도록 결과 상태를 비운다.
@@ -2893,9 +2984,12 @@ namespace Viewer
             uint32_t unionChecks = 0;
             CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks);
             if (unionChecks && !constrained)
-            {
                 unionCut = CheckJointUnion(*mesh, sourceWorld,
-                    target->GetModelInstance()->GetPoseParents(), target->GetName());
+                    target->GetModelInstance()->GetPoseParents(), target->GetName(), HasDetachHistory(target->GetId()));
+
+            // 진단이 이미 절단된 쌍만 건너뛰었으면 빈 결과로 일반 선택 경로를 사용한다.
+            if (!unionCut.Roots.empty())
+            {
                 if (!MeshCutting::TryBuildCutPlaneData({ 100, 100 },
                     AffineTransform(sourceWorld * Invert(unionCut.Plane.WorldToPlane)), plane))
                 {
@@ -3406,7 +3500,8 @@ namespace Viewer
         // 명시한 옵션에서만 별도 합집합 추출을 검증하고 형제 P_i 쌍을 받는다.
         uint32_t unionChecks = 0;
         if (!constrained && !m_MultiPrepare && CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks) && unionChecks)
-            unionCut = CheckJointUnion(*mesh, world, target->GetModelInstance()->GetPoseParents(), m_ModelName);
+            unionCut = CheckJointUnion(*mesh, world, target->GetModelInstance()->GetPoseParents(), m_ModelName,
+                HasDetachHistory(target->GetId()));
 
         // 합집합 진단은 형제 평면을 월드로 옮기고 n+1 몸체의 폴백 반공간을 정한다.
         if (!unionCut.Roots.empty())
@@ -6400,7 +6495,12 @@ namespace Viewer
         // 추출 fence를 기다리고 숨긴 owner와 압축 작업을 기존 수명 규칙으로 폐기한다.
         m_Job.Cancel();
         DiscardPreparedBodies(scene);
+        FinishRejectedRequest(failure);
+    }
 
+    // 장면 접근 없이 요청 전용 상태를 비우고 최종 거절을 기록한다.
+    void SkeletalPatchCopy::FinishRejectedRequest(const char* failure, bool keepReason)
+    {
         // 원본 mask와 게시 이력은 유지하고 요청 전용 snapshot과 입력만 비운다.
         m_Removal.clear();
         m_SkinSnapshots.clear();
@@ -6434,7 +6534,9 @@ namespace Viewer
         m_BoundaryWait = 0;
         m_Completed = true;
 
-        // 예약된 중간 Missing은 마지막 최종 거절 사유를 덮어쓰지 않는다.
+        // 먼저 저장한 사유는 유지하고, 예약된 중간 Missing은 마지막 최종 거절 사유를 덮어쓰지 않는다.
+        if (keepReason)
+            return;
         StoreRejectionReason(failure);
 
         // quiet에서는 문자열 생성까지 생략하며 진단 실패가 완료 상태를 바꾸지 않는다.
@@ -6467,6 +6569,7 @@ namespace Viewer
         if (m_Retry.Scheduled) return;
 
         // 기본 폰트로 읽을 수 있도록 재시도 표기는 ASCII로 덧붙인다.
+        m_Retry.ReasonStored = true;
         m_LastRejectionReason = failure;
         if (m_Retry.Attempt) m_LastRejectionReason += " (after retry)";
 

@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5d~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -48,6 +48,7 @@
   - 압축 버퍼: `DiscardBodyCompaction`의 지연 회수를 따른다.
   - 준비 몸체와 그 밖의 요청 상태: `m_Removal`, 스냅샷, pending detach roots, pending·in-flight 플래그, multi breaks
 - 정리는 cutter 결과를 소비한 뒤, `QueueBreak(s)` 전에만 한다. Applied 이후 실패는 이번 범위 밖이다(D6).
+- Request 안의 예외도 무변경 거절로 끝나며(MAEXC, reason="exception: ..."), 진단 요청이 아니면 종료 코드 0이다. 행렬은 MAEXC를 FAIL로 센다. `-skeletal-union-checks 1`은 첫 요청 평면을 형제 본 평면으로 바꾸므로 실패 주입 칸에만 쓴다.
 
 **D4. Missing만 한 번 재시도하고, 나머지 실패는 거절로 끝낸다.**
 - loop가 없는 P를 제외 집합에 넣고 처음(추출)부터 다시 한다.

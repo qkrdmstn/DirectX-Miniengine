@@ -290,6 +290,14 @@ namespace Viewer
         void FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped);
         // 미게시 요청의 추출·압축 자원과 준비 상태를 공통으로 폐기한다.
         void RejectCutResult(Scene& scene, const char* failure);
+        // 장면 접근 없이 요청 전용 상태를 비우고 최종 거절을 기록한다.
+        void FinishRejectedRequest(const char* failure, bool keepReason = false);
+        // owner의 분리 이력이 하나라도 있으면 이전에 절단된 메시로 본다.
+        bool HasDetachHistory(ObjectId owner) const;
+        // 예외 경계 안에서 실행되는 실제 요청 본문이다.
+        void RequestBody(const Scene& scene, const MeshCutting::CutPlaneData& plane, bool diagnostic,
+            SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
+            const SkeletalPatchRequestConstraints& constraints);
         // 원본 revision 불일치 시 미게시 결과를 정리하고 취소 여부를 반환한다.
         bool DiscardStaleCutResult(Scene& scene);
         std::shared_ptr<CutResultEntry> m_ReadyCut;
@@ -359,6 +367,7 @@ namespace Viewer
             PhysicsSystem* Physics = nullptr;
             double StartedMs = 0, FirstMs = 0, RetryStartedMs = 0;
             bool Logged = false;
+            bool ReasonStored = false; // 이번 요청의 최종 거절 사유를 이미 HUD에 저장했는지 나타낸다.
             uint64_t Index = 0, Cut = 0; // quiet가 아닐 때만 갱신하는 요청·물리 cut 번호다.
             uint32_t Uncapped = 0, SkinStale = 0;
             bool UncappedKnown = false, SkinChecked = false;
