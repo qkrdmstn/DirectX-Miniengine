@@ -1,6 +1,7 @@
 ﻿#include "CuttingSystem.h"
 #include "Utility.h"
 #include "SkeletalPatchCopy.h"
+#include "CutPerfLog.h"
 #include "../../Core/GraphicsCore.h"
 #include "../../Core/CommandContext.h"
 #include <stdexcept>
@@ -982,6 +983,9 @@ namespace Viewer
         entry.CapMaxLoop = job.CapMaxLoop;
         entry.CapMappedLoops = job.CapMappedLoops;
         entry.CapRounds = job.CapRounds;
+
+        // quiet에서는 로그 전용 열린 경계 snapshot도 만들지 않는다.
+        if (!CutPerf::Quiet()) entry.Uncapped = LastUncapped;
 
         // 작업 해제 전에 작은 선분 snapshot의 소유권을 결과로 이전한다.
         entry.CapSegments = std::move(job.CapSegments);

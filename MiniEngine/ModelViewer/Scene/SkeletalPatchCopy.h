@@ -16,7 +16,7 @@ namespace Viewer
     enum class SkeletalJointMode { Rig, Parent, Influence };
     // 모델 pose와 컴포넌트 section을 순수 선택 함수의 입력으로 바꾼다.
     SegmentJointSelection SelectSegmentJoint(const ModelInstance& pose, const MeshComponent& component,
-        const SceneTransform& owner, const MeshCutting::CutPlaneData& plane);
+        const SceneTransform& owner, const MeshCutting::CutPlaneData& plane, const ForcedSingleP* forced = nullptr);
     // 각 skin 모델의 골격에서 두 segment와 말단의 진단 평면을 배치한다.
     bool BuildSkeletalPatchDiagnosticPlane(const Scene& scene, uint32_t index, MeshCutting::CutPlaneData& plane);
 
@@ -159,10 +159,21 @@ namespace Viewer
         uint32_t Node = UINT32_MAX;
     };
 
+    struct SkeletalPatchRequestConstraints
+    {
+        std::set<uint32_t> ExcludedParents;
+        bool HasForcedSingle = false;
+        ForcedSingleP ForcedSingle;
+        ObjectId Owner = InvalidObjectId; // 제약 요청은 이전 요청의 대상을 명시적으로 고정한다.
+        ComponentId Component = InvalidComponentId;
+    };
+
     // 추출 요청의 배치 snapshot과 단 하나의 게시 owner를 소유한다.
     class SkeletalPatchCopy
     {
     public:
+        // MA 시작 인자와 평면 진단도 기존 SP6 파일·디버그 출력 경로를 사용한다.
+        static void LogDiagnostic(const char* format, ...) noexcept;
         // RS 자식 설치 때 부모 요청 이후의 분리 이력을 반영하고 진단한다.
         void ApplyRecutDetachHistory(Scene& scene, GameObject& owner, MeshComponent& child, const SkeletalRigState& rig);
         // 새 C의 Static 후보 조회 전에 이전 작업과 owner를 공통 삭제 경로로 정리한다.
@@ -170,7 +181,7 @@ namespace Viewer
         // 현재 skin 대상과 본을 선택하고 GPU 추출 및 배치 snapshot을 저장한다.
         void Request(const Scene& scene, const MeshCutting::CutPlaneData& plane, bool diagnostic,
             SkeletalJointMode mode = SkeletalJointMode::Rig, uint32_t diagnosticCase = UINT32_MAX,
-            PhysicsSystem* physics = nullptr);
+            PhysicsSystem* physics = nullptr, const SkeletalPatchRequestConstraints& constraints = {});
         // 실제 C 경로로 두 모델의 break와 거절 조건을 순서대로 검증한다.
         bool RunBreakChecks(Scene& scene, PhysicsSystem& physics, CuttingSystem& cutting);
         // SP7e2 실패 집계를 진단 프로세스의 종료 판정에 전달한다.
@@ -187,7 +198,13 @@ namespace Viewer
         bool IsPending() const
         {
             // 추출부터 절단 결과 소비까지 같은 요청으로 취급한다.
-            return m_ReadyCut || m_Job.IsPending() || m_CutPending || m_CutInFlight || m_Completed || m_RequestId || m_BoundaryWait;
+            return m_Retry.Scheduled || m_ReadyCut || m_Job.IsPending() || m_CutPending || m_CutInFlight || m_Completed || m_RequestId || m_BoundaryWait;
+        }
+        // 마지막 최종 거절 사유를 다음 성공 게시까지 HUD에 제공한다.
+        const std::string& GetLastRejectionReason() const
+        {
+            // 요청과 예외 문자열의 수명에 의존하지 않는 소유 문자열이다.
+            return m_LastRejectionReason;
         }
         // 제거 상태를 게시하지 않는 unmask 시연의 후속 C 차단 여부를 읽는다.
         bool IsUnmaskDemoPublished() const
@@ -271,6 +288,16 @@ namespace Viewer
         size_t m_MultiConstraints = 0;
         // 압축 완료 뒤 스키닝과 break 준비를 이어서 수행한다.
         void FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped);
+        // 미게시 요청의 추출·압축 자원과 준비 상태를 공통으로 폐기한다.
+        void RejectCutResult(Scene& scene, const char* failure);
+        // 장면 접근 없이 요청 전용 상태를 비우고 최종 거절을 기록한다.
+        void FinishRejectedRequest(const char* failure, bool keepReason = false);
+        // owner의 분리 이력이 하나라도 있으면 이전에 절단된 메시로 본다.
+        bool HasDetachHistory(ObjectId owner) const;
+        // 예외 경계 안에서 실행되는 실제 요청 본문이다.
+        void RequestBody(const Scene& scene, const MeshCutting::CutPlaneData& plane, bool diagnostic,
+            SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
+            const SkeletalPatchRequestConstraints& constraints);
         // 원본 revision 불일치 시 미게시 결과를 정리하고 취소 여부를 반환한다.
         bool DiscardStaleCutResult(Scene& scene);
         std::shared_ptr<CutResultEntry> m_ReadyCut;
@@ -328,6 +355,30 @@ namespace Viewer
         void VerifyStale(const Scene& scene, PhysicsSystem& physics);
         // 최종 컴포넌트 수와 cap 진단을 기록한다.
         void LogCutResult(const Scene& scene, const char* reason, uint32_t caps, uint32_t uncapped, uint32_t error);
+        struct MultiRetryState
+        {
+            SkeletalPatchRequestConstraints Constraints;
+            MeshCutting::CutPlaneData Plane; // 추출 뒤 넓힌 평면과 별개인 원래 요청 사각형이다.
+            SkeletalJointMode Mode = SkeletalJointMode::Rig;
+            bool Diagnostic = false, Scheduled = false, Restarting = false;
+            uint32_t DiagnosticCase = UINT32_MAX, Attempt = 0, MaskRevision = 0;
+            std::shared_ptr<const GeometryRevision> Revision;
+            PhysicsSystem* Physics = nullptr;
+            double StartedMs = 0, FirstMs = 0, RetryStartedMs = 0;
+            bool Logged = false;
+            bool ReasonStored = false; // 이번 요청의 최종 거절 사유를 이미 HUD에 저장했는지 나타낸다.
+            uint64_t Index = 0, Cut = 0; // quiet가 아닐 때만 갱신하는 요청·물리 cut 번호다.
+            uint32_t Uncapped = 0, SkinStale = 0;
+            bool UncappedKnown = false, SkinChecked = false;
+            char Model[128] = {}; // 로그용 이름 복사 때문에 재시도에 새 할당을 추가하지 않는다.
+            const char* Outcome = "PublishFailed"; // 실제 게시 지점에서만 성공으로 바꾼다.
+        };
+        MultiRetryState m_Retry;
+        std::string m_LastRejectionReason;
+        // 재시도 예약 중에는 보존하고 최종 거절만 값으로 복사한다.
+        void StoreRejectionReason(const char* failure);
+        // 실패 종류와 예약 여부 및 각 시도 시간을 기존 파일 로그에 남긴다.
+        void LogMultiRetry(const char* failure);
         SkeletalPatchJob m_Job;
         PhysicsSystem* m_Physics = nullptr;
         std::shared_ptr<const GeometryRevision> m_SourceRevision;
@@ -336,6 +387,7 @@ namespace Viewer
         std::vector<uint32_t> m_Removal;
         std::vector<NodeAttachment> m_Attachments;
         std::vector<uint32_t> m_BodySides{ 0, 1 }; // 기존 side 폴백용 몸체별 반공간이다.
+        bool m_ForcedSingle = false; // 제약 단일 P는 Missing loop도 게시 전 실패로 처리한다.
         bool m_OffsetCopy = false, m_DemoUnmask = false;
         uint32_t m_Demo = 0;
         bool m_DemoPublished = false;

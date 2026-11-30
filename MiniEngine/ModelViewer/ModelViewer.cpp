@@ -58,6 +58,9 @@
 #include "Scene/tests/RigBoneCutChecks.h"
 #include <cmath>
 #include <chrono>
+#include <cstdio>
+#include <cwchar>
+#include <shellapi.h>
 
 using namespace GameCore;
 using namespace Math;
@@ -65,6 +68,200 @@ using namespace Graphics;
 using namespace std;
 
 using Renderer::MeshSorter;
+
+namespace
+{
+    struct MAPlaneOptions
+    {
+        struct Entry
+        {
+            Vector3 Center{ kZero }, Normal{ kYUnitVector };
+            float HalfWidth = 0, HalfHeight = 0;
+        };
+
+        bool Enabled = false, IsList = false;
+        Vector3 Center{ kZero }, Normal{ kYUnitVector };
+        float HalfWidth = 0, HalfHeight = 0;
+        std::vector<Entry> Entries;
+
+        // 숫자 전체가 유한한 실수인지 확인한다.
+        static float ReadFinite(const std::wstring& text)
+        {
+            // 빈 값과 숫자 뒤의 불필요한 문자를 거절한다.
+            size_t end = 0;
+            const float value = std::stof(text, &end);
+            if (end != text.size() || !std::isfinite(value))
+                throw std::invalid_argument("MA plane values must be finite numbers");
+            return value;
+        }
+
+        // 쉼표로 구분한 정확히 세 성분을 모델 공간 벡터로 읽는다.
+        static Vector3 ReadVector(const std::wstring& text)
+        {
+            // 구분자 개수를 먼저 확인하고 각 성분 전체를 검증한다.
+            const size_t first = text.find(L',');
+            const size_t second = first == std::wstring::npos ? first : text.find(L',', first + 1);
+            if (second == std::wstring::npos || text.find(L',', second + 1) != std::wstring::npos)
+                throw std::invalid_argument("MA plane vectors require x,y,z");
+            const float x = ReadFinite(text.substr(0, first));
+            const float y = ReadFinite(text.substr(first + 1, second - first - 1));
+            const float z = ReadFinite(text.substr(second + 1));
+            return Vector3(x, y, z);
+        }
+
+        // 원본 토큰의 MA 값 누락을 검사하고 네 평면 인자를 함께 검증한다.
+        void Parse()
+        {
+            // 원본 토큰에서 마지막 키와 다음 옵션에 가려진 값 누락을 찾는다.
+            const wchar_t* keys[] = { L"ma-plane-center", L"ma-plane-normal",
+                L"ma-plane-half-width", L"ma-plane-half-height", L"ma-plane-list" };
+            int argc = 0;
+            LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+            if (!argv)
+                throw std::invalid_argument("MA plane command line tokenization failed");
+            bool missingValue = false;
+            for (int i = 1; i < argc; ++i)
+            {
+                // MA 키 바로 뒤의 음수 숫자는 옵션이 아닌 값으로 취급한다.
+                for (const wchar_t* key : keys)
+                {
+                    if (argv[i][0] != L'-' || std::wcscmp(argv[i] + 1, key) != 0)
+                        continue;
+                    const wchar_t* next = i + 1 < argc ? argv[i + 1] : nullptr;
+                    if (!next || (next[0] == L'-' &&
+                        !((next[1] >= L'0' && next[1] <= L'9') || next[1] == L'.')))
+                        missingValue = true;
+                }
+            }
+
+            // 예외를 던지기 전에 토큰 메모리를 해제해 기존 거절 경로로 넘긴다.
+            LocalFree(argv);
+            if (missingValue)
+                throw std::invalid_argument("MA plane argument requires a value");
+
+            // 단일 인자와 목록 인자의 지정 여부를 수집해 혼용과 일부 입력을 거절한다.
+            std::wstring values[4];
+            std::wstring listText;
+            unsigned count = 0;
+            for (unsigned i = 0; i < 4; ++i)
+                count += CommandLineArgs::GetString(keys[i], values[i]) ? 1u : 0u;
+            IsList = CommandLineArgs::GetString(keys[4], listText);
+            if (IsList && count)
+                throw std::invalid_argument("MA plane list cannot be combined with single ma-plane arguments");
+            if (!IsList && !count)
+                return;
+            if (!IsList && count != 4)
+                throw std::invalid_argument("MA plane requires all four ma-plane arguments");
+
+            // 목록 모드는 프레임 캡처와 함께 쓸 수 없어 거절한다.
+            std::wstring value;
+            if (IsList && CommandLineArgs::GetString(L"capture", value))
+                throw std::invalid_argument("MA plane list cannot be combined with capture");
+
+            // 기존 시연만 허용하며 본 선택 및 자동 카메라 이동과의 혼용을 막는다.
+            if (!CommandLineArgs::GetString(L"skeletal-break-demo", value) || (value != L"1" && value != L"2"))
+                throw std::invalid_argument("MA plane requires skeletal-break-demo 1 or 2");
+            for (const wchar_t* key : { L"skeletal-break-demo-bone", L"skeletal-break-demo-bone-fraction",
+                L"skeletal-break-demo-tilt" })
+                if (CommandLineArgs::GetString(key, value))
+                    throw std::invalid_argument("MA plane cannot be combined with bone/fraction/tilt");
+            if (CommandLineArgs::GetString(L"skeletal-break-demo-cut-time", value) && value == L"auto")
+                throw std::invalid_argument("MA plane cannot be combined with cut-time auto");
+            if (Viewer::CutPerf::Value(L"cut-perf-focus", 0) != 0)
+                throw std::invalid_argument("MA plane cannot be combined with cut-perf-focus");
+
+            // 목록이면 ';'로 항목을 나누고, 단일 인자면 한 항목으로 같은 검증을 거친다.
+            if (!IsList)
+            {
+                Entries.push_back(ReadEntry(values[0], values[1], values[2], values[3]));
+            }
+            else
+            {
+                size_t begin = 0;
+                while (true)
+                {
+                    const size_t end = listText.find(L';', begin);
+                    Entries.push_back(ReadListEntry(listText.substr(begin, end == std::wstring::npos ? end : end - begin)));
+                    if (end == std::wstring::npos)
+                        break;
+                    begin = end + 1;
+                }
+            }
+
+            // 첫 항목을 현재 평면으로 선택하고 활성화한다.
+            Select(0);
+            Enabled = true;
+        }
+
+        // 'cx,cy,cz/nx,ny,nz/halfWidth/halfHeight' 항목을 네 값으로 나눠 검증한다.
+        static Entry ReadListEntry(const std::wstring& text)
+        {
+            // 구분자 '/'가 정확히 세 개인 항목만 허용한다.
+            std::wstring parts[4];
+            size_t begin = 0;
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                const size_t end = text.find(L'/', begin);
+                if (end == std::wstring::npos)
+                    throw std::invalid_argument("MA plane list entry requires center/normal/halfWidth/halfHeight");
+                parts[i] = text.substr(begin, end - begin);
+                begin = end + 1;
+            }
+            parts[3] = text.substr(begin);
+            if (parts[3].find(L'/') != std::wstring::npos)
+                throw std::invalid_argument("MA plane list entry requires center/normal/halfWidth/halfHeight");
+            return ReadEntry(parts[0], parts[1], parts[2], parts[3]);
+        }
+
+        // 중심·법선·크기 문자열을 검증하고 정규화한 한 항목으로 만든다.
+        static Entry ReadEntry(const std::wstring& center, const std::wstring& normal,
+            const std::wstring& halfWidth, const std::wstring& halfHeight)
+        {
+            // 중심과 크기를 검증하고 법선 길이는 double로 계산해 제곱의 범위 손실을 피한다.
+            Entry entry;
+            entry.Center = ReadVector(center);
+            entry.Normal = ReadVector(normal);
+            entry.HalfWidth = ReadFinite(halfWidth);
+            entry.HalfHeight = ReadFinite(halfHeight);
+            if (entry.HalfWidth <= 0 || entry.HalfHeight <= 0
+                || !std::isfinite(2 * entry.HalfWidth) || !std::isfinite(2 * entry.HalfHeight))
+                throw std::invalid_argument("MA plane half sizes must be positive with finite full sizes");
+            const double x = float(entry.Normal.GetX());
+            const double y = float(entry.Normal.GetY());
+            const double z = float(entry.Normal.GetZ());
+            const double length = std::sqrt(x * x + y * y + z * z);
+            if (length == 0)
+                throw std::invalid_argument("MA plane normal must be non-zero");
+            entry.Normal = Vector3(float(x / length), float(y / length), float(z / length));
+            return entry;
+        }
+
+        // 순서 번호의 항목을 Build와 로그가 읽는 현재 평면 값으로 복사한다.
+        void Select(size_t index)
+        {
+            // 현재 값만 바꾸고 항목 목록은 유지한다.
+            const Entry& entry = Entries[index];
+            Center = entry.Center;
+            Normal = entry.Normal;
+            HalfWidth = entry.HalfWidth;
+            HalfHeight = entry.HalfHeight;
+        }
+
+        // 모델 공간 기저를 owner affine과 합성해 기존 평면 스냅샷을 만든다.
+        bool Build(const AffineTransform& owner, MeshCutting::CutPlaneData& plane) const
+        {
+            // 법선과 평행하지 않은 결정적 보조축으로 오른손 X/Y/Z 기저를 만든다.
+            const Vector3 helper = std::abs(float(Normal.GetY())) < 0.9f
+                ? Vector3(kYUnitVector) : Vector3(kXUnitVector);
+            const Vector3 axisX = Normalize(Cross(helper, Normal));
+            const Vector3 axisZ = Cross(axisX, Normal);
+            const AffineTransform local(Matrix3(axisX, Normal, axisZ), Center);
+
+            // 크기와 역전치 법선 및 모서리 검증은 기존 Geometry API에 맡긴다.
+            return MeshCutting::TryBuildCutPlaneData({ 2 * HalfWidth, 2 * HalfHeight }, owner * local, plane);
+        }
+    };
+}
 
 class ModelViewer : public GameCore::IGameApp
 {
@@ -78,15 +275,23 @@ public:
     virtual void Update( float deltaT ) override;
     virtual void RenderScene( void ) override;
     virtual void RenderUI(GraphicsContext& context) override;
-    // 정상 종료 뒤 자동 판정과 SP7e2 실패 집계를 종료 코드로 바꾼다.
+    // 정상 종료 뒤 MA 평면 실패와 기존 자동 판정 결과를 종료 코드로 바꾼다.
     int DiagnosticExitCode() const
     {
+        // MA 인자 거절도 정상 정리 뒤 실패 종료 코드로 보고한다.
+        if (m_MAArgumentsFailed)
+            return 1;
+
+        // MA 평면을 사용하는 시연 실패만 추가로 실패 종료 코드에 반영한다.
+        if (m_MAPlane.Enabled && m_SkeletalDemoFailed)
+            return 1;
+
         // 재현은 두 번째 게시까지 통과해야 성공 종료 코드다.
         if (m_RecutRepro)
             return m_RecutApplied[1] && !m_RecutFailed[0] && !m_RecutFailed[1] ? 0 : 1;
 
-        // break 진단의 경계 FAIL을 기존 자동 판정과 함께 종료 코드에 반영한다.
-        if (m_SkeletalPatchBreakChecks && m_SkeletalPatchCopy.HasBoundaryCheckFailure())
+        // break 진단과 patch-check 진단의 경계 FAIL을 기존 자동 판정과 함께 종료 코드에 반영한다.
+        if ((m_SkeletalPatchBreakChecks || m_SkeletalPatchChecks) && m_SkeletalPatchCopy.HasBoundaryCheckFailure())
         {
             return 1;
         }
@@ -145,7 +350,7 @@ public:
             return true;
 
         // 시연 연속 캡처를 마친 뒤 기존 자동 종료 조건을 평가한다.
-        const bool demoReady = !m_SkeletalBreakDemo || (m_DemoAppliedFrame && (m_CapturePath.empty() || m_DemoCaptured == (m_CaptureCount ? m_CaptureCount : 8u)));
+        const bool demoReady = !m_SkeletalBreakDemo || m_MASeqDone || (m_DemoAppliedFrame && (m_CapturePath.empty() || m_DemoCaptured == (m_CaptureCount ? m_CaptureCount : 8u)));
 
         // 기존 GPU 작업 완료와 사용자 종료 요청을 확인한다.
         return (demoReady && m_QueryExitFrame && m_QueryFrame >= m_QueryExitFrame && !m_Cutting.IsBusy() && !m_AutoCuts && !m_BenchmarkRemaining && m_EditTargetChecks.Finished() && m_EditApplyChecks.Finished() && m_EditDeleteChecks.Finished())
@@ -164,6 +369,12 @@ private:
     bool m_SkeletalPatchBreakDone = false;
     uint32_t m_SkeletalBreakDemo = 0, m_DemoAppliedFrame = 0, m_DemoCaptured = 0;
     bool m_SkeletalDemoRequested = false, m_SkeletalDemoFailed = false;
+    MAPlaneOptions m_MAPlane;
+    bool m_MAArgumentsFailed = false;
+    // 목록 절단의 발행 수, 최종 결과 집계, 진행 상태와 직전 최종 결과 시각이다.
+    size_t m_MASeqIssued = 0, m_MASeqPublished = 0, m_MASeqRejected = 0;
+    bool m_MASeqActive = false, m_MASeqGotPublish = false, m_MASeqDone = false;
+    std::chrono::steady_clock::time_point m_MASeqFinishedTime;
     bool m_CutPerfSecondDone = false; // -cut-perf-second-bone의 두 번째 절단을 이미 요청했는지
     bool m_CutPerfThirdDone = false; // ST-4 세 번째 본 진단을 이미 요청했는지
     std::wstring m_CutPerfSecondBone; // 초기화 때 한 번 읽은 두 번째 본
@@ -193,6 +404,10 @@ private:
     }
     // 절단 대상에 카메라를 한 번 배치하고 다음 사용자 이동의 기준도 맞춘다.
     void FocusBreakCamera(const Vector3& center);
+    // MA 평면 항목을 대상 객체의 절단 평면으로 만든다.
+    bool BuildMAPlane(const Viewer::GameObject& object, size_t index, MeshCutting::CutPlaneData& plane);
+    // MA 평면 목록의 다음 요청을 시점에 맞춰 발행하고 완료를 판정한다.
+    void UpdateMAPlaneSequence();
     Viewer::SkeletalPatchCopy m_SkeletalPatchCopy;
     Viewer::SkeletalJointMode m_SkeletalJointMode = Viewer::SkeletalJointMode::Rig;
     Camera m_Camera;
@@ -399,6 +614,19 @@ static std::string GetDeviceGpuName()
 // 시작 옵션과 모델·물리를 준비하고 최종 배치 pose로 skin owner의 rig를 사전 등록한다.
 void ModelViewer::Startup( void )
 {
+    // 기존 옵션 파싱과 자원 준비 전에 MA 입력 오류를 시연 실패로 확정한다.
+    try
+    {
+        m_MAPlane.Parse();
+    }
+    catch (const std::exception& error)
+    {
+        Viewer::SkeletalPatchCopy::LogDiagnostic("MA plane rejected: %s\n", error.what());
+        m_MAArgumentsFailed = true;
+        m_SkeletalDemoFailed = true;
+        return;
+    }
+
     // 명시한 측정 옵션만 적용하고 옵션이 없으면 기존 VSync 기본값을 유지한다.
     uint32_t vsync = 1;
     if (CommandLineArgs::GetInteger(L"vsync", vsync))
@@ -950,6 +1178,15 @@ void ModelViewer::Startup( void )
 // GPU 절단과 조회 body를 정리한 뒤 장면·렌더러를 종료한다.
 void ModelViewer::Cleanup( void )
 {
+    // MA 인자 거절로 초기화하지 않은 장면 자원은 정리하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
+    // 목록 절단이 모두 끝나기 전에 종료되면 완료 개수를 기록한다.
+    if (m_MAPlane.Enabled && m_MAPlane.IsList && !m_MASeqDone)
+        Viewer::SkeletalPatchCopy::LogDiagnostic("MASEQ incomplete done=%u/%u\n",
+            unsigned(m_MASeqPublished + m_MASeqRejected), unsigned(m_MAPlane.Entries.size()));
+
     // 미게시 패치 작업과 출력 자원도 renderer 종료 전에 정리한다.
     m_SkeletalPatchCopy.Reset(m_Scene, m_Physics, m_Cutting);
 
@@ -1086,6 +1323,10 @@ void ModelViewer::ConfigureDemoAnimation(Viewer::GameObject& object)
 // 완료된 절단을 게시하고 최신 pose의 collider를 동기화한 뒤 후보를 제출한다.
 void ModelViewer::Update( float deltaT )
 {
+    // MA 인자 거절 뒤 첫 프레임은 자원이나 카메라에 접근하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     ScopedTimer _prof(L"Update State");
     ++m_QueryFrame;
 
@@ -1418,7 +1659,23 @@ void ModelViewer::Update( float deltaT )
                 // -skeletal-break-demo-bone이 있으면 그 이름의 node와 DFS 첫 자식(다음 번호) 사이를 자른다.
                 std::wstring boneValue;
                 MeshCutting::CutPlaneData plane;
-                if (CommandLineArgs::GetString(L"skeletal-break-demo-bone", boneValue) || m_DemoCut == L"auto")
+                if (m_MAPlane.Enabled)
+                {
+                    // 첫 항목의 모델 공간 평면 생성 실패도 기존 시연 종료 경로로 전달한다.
+                    if (!BuildMAPlane(*object, 0, plane))
+                    {
+                        m_SkeletalDemoFailed = true;
+                        break;
+                    }
+
+                    // 목록이면 첫 요청을 발행한 것으로 기록해 최종 결과를 기다린다.
+                    if (m_MAPlane.IsList)
+                    {
+                        m_MASeqIssued = 1;
+                        m_MASeqActive = true;
+                    }
+                }
+                else if (CommandLineArgs::GetString(L"skeletal-break-demo-bone", boneValue) || m_DemoCut == L"auto")
                 {
                     // 자동 시각 선택과 같은 기본 본을 사용한다.
                     if (boneValue.empty()) boneValue = L"mixamorig:RightUpLeg";
@@ -1680,6 +1937,92 @@ void ModelViewer::Update( float deltaT )
     m_MainScissor.bottom = (LONG)g_SceneColorBuffer.GetHeight();
 }
 
+// 순서 번호의 모델 공간 평면을 owner에 합성해 만들고 MAPLANE 로그를 남긴다.
+bool ModelViewer::BuildMAPlane(const Viewer::GameObject& object, size_t index, MeshCutting::CutPlaneData& plane)
+{
+    // 해당 항목을 현재 평면으로 선택하고 월드 평면 생성 실패를 호출자에게 알린다.
+    m_MAPlane.Select(index);
+    if (!m_MAPlane.Build(object.GetTransform().ToAffine(), plane))
+    {
+        Viewer::SkeletalPatchCopy::LogDiagnostic("MA plane rejected: invalid owner transform or rectangle\n");
+        return false;
+    }
+
+    // quiet에서는 평면 로그의 인자 준비도 생략한다.
+    if (Viewer::CutPerf::Quiet())
+        return true;
+
+    // 목록 요청에만 순서 표기를 붙여 단일 인자의 기존 형식을 유지한다.
+    char seq[32] = "";
+    if (m_MAPlane.IsList)
+        std::snprintf(seq, sizeof(seq), "seq=%u/%u ", unsigned(index + 1), unsigned(m_MAPlane.Entries.size()));
+
+    // 정규화 모델 법선과 최종 월드 평면 및 실제 요청 프레임을 기록한다.
+    Viewer::SkeletalPatchCopy::LogDiagnostic("MAPLANE %scenter=(%.9g,%.9g,%.9g) normal=(%.9g,%.9g,%.9g) half=(%.9g,%.9g) world=(%.9g,%.9g,%.9g,%.9g) frame=%u\n",
+        seq, float(m_MAPlane.Center.GetX()), float(m_MAPlane.Center.GetY()), float(m_MAPlane.Center.GetZ()),
+        float(m_MAPlane.Normal.GetX()), float(m_MAPlane.Normal.GetY()), float(m_MAPlane.Normal.GetZ()),
+        m_MAPlane.HalfWidth, m_MAPlane.HalfHeight, float(plane.WorldPlane.GetX()),
+        float(plane.WorldPlane.GetY()), float(plane.WorldPlane.GetZ()), float(plane.WorldPlane.GetW()), m_QueryFrame);
+    return true;
+}
+
+// 목록 절단의 최종 결과를 집계하고, 대기 시간이 지나면 다음 평면을 원본 캐릭터에 요청한다.
+void ModelViewer::UpdateMAPlaneSequence()
+{
+    // 목록이 아니거나 이미 끝났거나 첫 요청 전이면 아무것도 하지 않는다.
+    if (!m_MAPlane.Enabled || !m_MAPlane.IsList || m_MASeqDone || !m_MASeqIssued)
+        return;
+
+    // 재시도 예약이나 GPU 작업이 모두 끝난 시점을 최종 결과로 집계한다.
+    const size_t total = m_MAPlane.Entries.size();
+    if (m_MASeqActive)
+    {
+        if (m_SkeletalPatchCopy.IsPending() || m_Cutting.IsBusy())
+            return;
+        m_MASeqActive = false;
+        if (m_MASeqGotPublish)
+            ++m_MASeqPublished;
+        else
+            ++m_MASeqRejected;
+        m_MASeqGotPublish = false;
+        m_MASeqFinishedTime = std::chrono::steady_clock::now();
+
+        // 마지막 항목의 결과면 요약을 남기고 종료한다.
+        if (m_MASeqIssued >= total)
+        {
+            m_MASeqDone = true;
+            Viewer::SkeletalPatchCopy::LogDiagnostic("MASEQ done n=%u published=%u rejected=%u\n",
+                unsigned(total), unsigned(m_MASeqPublished), unsigned(m_MASeqRejected));
+            return;
+        }
+    }
+
+    // 기존 시연 대기 시간이 지날 때까지 다음 요청을 미룬다.
+    if (std::chrono::duration<float>(std::chrono::steady_clock::now() - m_MASeqFinishedTime).count() < m_DemoDelay)
+        return;
+
+    // 기존 연속 시연과 같이 원본 캐릭터를 이름으로 찾아 다음 평면을 요청한다.
+    for (const auto& object : m_Scene.GetObjects())
+        if (object->GetName() == (m_SkeletalBreakDemo == 1 ? "Xbot" : "CesiumMan"))
+        {
+            MeshCutting::CutPlaneData plane;
+            if (!BuildMAPlane(*object, m_MASeqIssued, plane))
+            {
+                m_SkeletalDemoFailed = true;
+                return;
+            }
+            m_MASeqActive = true;
+            ++m_MASeqIssued;
+            m_SkeletalPatchCopy.Request(m_Scene, plane, false, Viewer::SkeletalJointMode::Parent, UINT32_MAX, &m_Physics);
+            Utility::Printf("Skeletal demo request frame=%u model=%u\n", m_QueryFrame, m_SkeletalBreakDemo);
+            return;
+        }
+
+    // 원본 캐릭터가 없으면 시연 실패로 기록한다.
+    Viewer::SkeletalPatchCopy::LogDiagnostic("MA plane rejected: original character not found\n");
+    m_SkeletalDemoFailed = true;
+}
+
 // 자동 진단 캡처를 위해 모델 중심을 향한 카메라와 이동 제어기의 자세를 동기화한다.
 void ModelViewer::FocusBreakCamera(const Vector3& center)
 {
@@ -1698,6 +2041,10 @@ void ModelViewer::FocusBreakCamera(const Vector3& center)
 // opt-in 진단은 장면 GPU 완료와 톤매핑 전 HDR 픽셀을 기록한다.
 void ModelViewer::RenderScene( void )
 {
+    // MA 인자 거절 시 초기화하지 않은 렌더 자원에 접근하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     Viewer::CutPerf::FrameCpu cutPerfRenderCpu(1);
     // 원래 owner에 조각이 commit된 것을 확인해 데모 캡처 신호 없이 게시를 판정한다.
     if (m_RecutRepro && !m_RecutResultFrame)
@@ -1746,8 +2093,14 @@ void ModelViewer::RenderScene( void )
                 Utility::Printf("Skeletal demo switch frame=%u clip=%s\n", m_QueryFrame, clip.c_str());
             }
 
+    // 목록 절단은 게시 신호를 최종 결과 집계용으로 기록하고 다음 평면 요청을 진행한다.
+    if (breakCapture && m_MASeqActive)
+        m_MASeqGotPublish = true;
+    UpdateMAPlaneSequence();
+
     // 요청 이후 모든 작업이 끝났는데 게시 신호가 없으면 자동 종료 대기를 해제한다.
-    if (m_SkeletalDemoRequested && !m_DemoAppliedFrame && !m_SkeletalPatchCopy.IsPending() && !m_SkeletalDemoFailed)
+    if (m_SkeletalDemoRequested && !m_DemoAppliedFrame && !m_SkeletalPatchCopy.IsPending() && !m_SkeletalDemoFailed
+        && !m_MAPlane.IsList)
     {
         Utility::Printf("Skeletal demo ERROR: request rejected or Applied publication failed; exiting\n");
         m_SkeletalDemoFailed = true;
@@ -1994,6 +2347,10 @@ void ModelViewer::RenderScene( void )
 // 편집 안내와 절단 처리·거절 사유를 화면에 표시한다.
 void ModelViewer::RenderUI(GraphicsContext& context)
 {
+    // MA 인자 거절 시 초기화하지 않은 UI 자원에 접근하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     if (m_CapturePostPending)
     {
         g_SceneColorBuffer.ExportToFile(m_ActiveCapturePath + L"-post.raw");
@@ -2015,11 +2372,24 @@ void ModelViewer::RenderUI(GraphicsContext& context)
         m_CollisionDraw.Draw(context, m_Scene, m_Physics, m_Camera,
             float(g_OverlayBuffer.GetWidth()), float(g_OverlayBuffer.GetHeight()));
 
-    // 위상 아일랜드 시각화 중에는 기즈모와 도움말 글자를 그리지 않고 선만 남긴다.
+    // 위상 시각화의 조기 반환에서도 최종 거절 사유만 한 줄 남긴다.
     if (!m_SkeletalPatchCopy.GetTopologyViz().empty())
     {
+        // 일반 도움말은 생략하되 비어 있지 않은 거절은 같은 HUD 좌표에 표시한다.
+        const auto& rejection = m_SkeletalPatchCopy.GetLastRejectionReason();
+        if (!rejection.empty())
+        {
+            TextContext text(context);
+            text.Begin();
+            text.SetTextSize(22.0f);
+            text.ResetCursor(20.0f, 80.0f);
+            text.DrawFormattedString("Last skeletal cut rejection: %s\n", rejection.c_str());
+            text.End();
+        }
         return;
     }
+
+    // 일반 편집 경로는 기즈모와 절단 상태 및 마지막 거절을 함께 표시한다.
     m_Gizmo.Render(context, m_Scene, m_Target, m_Camera,
         float(g_OverlayBuffer.GetWidth()), float(g_OverlayBuffer.GetHeight()));
     TextContext text(context);
@@ -2030,6 +2400,8 @@ void ModelViewer::RenderUI(GraphicsContext& context)
     text.DrawString("Q: View/select (hide gizmo) | W: Move | E: Rotate | R: Local axis/center scale\n");
     text.DrawString("Cut Plane: cyan grid, click inside to select | Scale X/Z or center XZ (Y fixed)\n");
     text.DrawFormattedString("C: cut static meshes in plane area | %s\n",m_Cutting.GetStatusText());
+    if (!m_SkeletalPatchCopy.GetLastRejectionReason().empty())
+        text.DrawFormattedString("Last skeletal cut rejection: %s\n", m_SkeletalPatchCopy.GetLastRejectionReason().c_str());
     text.DrawFormattedString("H: collision hulls %s\n", bool(g_ShowCollision) ? "on" : "off");
     text.DrawFormattedString("P: physics %s | bodies: %zu\n",
         !m_Physics.IsSimulationEnabled() ? "disabled" : (bool(g_PhysicsRunning) ? "running" : "paused"),

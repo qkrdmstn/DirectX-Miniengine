@@ -21,10 +21,10 @@ static void Check(bool condition, const char* message)
         throw std::runtime_error(message);
 }
 
-// 무한 평면 교차 집합과 자손이 있는 단일 루트의 기존 선택 마스크 동등성을 검증한다.
+// 유한 사각형·분리 필터와 자손이 있는 단일 루트의 기존 선택 마스크 동등성을 검증한다.
 static void CheckCrossingJoints()
 {
-    // 형제 P 둘의 교점은 유한 사각형 밖에 있어도 모두 선택한다.
+    // 사각형 밖의 형제 교점을 제외하고 넓힌 사각형에서는 기존 snapshot을 보존한다.
     MeshCutting::CutPlaneData plane;
     Check(MeshCutting::TryBuildCutPlaneData({2, 2}, AffineTransform(kIdentity), plane), "multi plane");
     const std::vector<uint32_t> parents = {UINT32_MAX, 0, 0, 1, 2};
@@ -32,9 +32,15 @@ static void CheckCrossingJoints()
         Vector3(4, -1, 0), Vector3(-4, 1, 0), Vector3(4, 1, 0)};
     const std::vector<std::vector<uint32_t>> palettes = {{0, 1, 2, 3, 4, 1}, {2, 4}};
     const std::vector<uint8_t> influencing(5, 1);
+    Viewer::CrossingSelectionDiagnostics diagnostics;
+    Check(Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing, {}, &diagnostics).empty(),
+        "siblings outside finite rectangle excluded");
+    Check(diagnostics.Before == 2 && diagnostics.After == 0 && diagnostics.Rect == 2,
+        "rectangle exclusion diagnostics");
+    Check(MeshCutting::TryBuildCutPlaneData({100, 100}, AffineTransform(kIdentity), plane), "wide multi plane");
     const auto siblings = Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing);
     Check(siblings.size() == 2 && siblings[0].NodeId == 1 && siblings[1].NodeId == 2,
-        "two sibling P roots outside finite rectangle");
+        "two sibling P roots inside finite rectangle");
     Check(siblings[0].ChildNodeId == 3 && siblings[1].ChildNodeId == 4
         && siblings[0].ChildSide == 0 && siblings[1].ChildSide == 0, "sibling snapshots and B sides");
     std::printf("MI4a siblings P={%u,%u} child={%u,%u} Bside={%u,%u}\n",
@@ -123,6 +129,30 @@ static void CheckCrossingJoints()
         {{3, 2, 1, 0}}, plane, {1, 1, 1, 1});
     Check(branch.size() == 1 && branch[0].ChildNodeId == 2, "same P nearest child and stable tie");
 
+    // 가장 가까운 자식이 분리되어도 같은 P의 다른 유효 자식은 대표로 남긴다.
+    const auto detached = [](uint32_t, uint32_t child)
+    {
+        // 첫 자식만 분리된 상태를 주입한다.
+        return child == 1 ? Viewer::DetachedEdgeReason::Detached : Viewer::DetachedEdgeReason::None;
+    };
+    const auto remaining = Viewer::SelectCrossingJoints({UINT32_MAX, 0, 0},
+        {Vector3(0, -1, 0), Vector3(0, 1, 0), Vector3(2, 1, 0)}, {{0, 1, 2}}, plane,
+        {1, 1, 1}, detached);
+    Check(remaining.size() == 1 && remaining[0].ChildNodeId == 2, "detach before parent representative");
+
+    // 끊긴 조상 후보를 먼저 제외하면 교차하는 자손 P가 중복 제거에서 살아남는다.
+    const auto broken = [](uint32_t parent, uint32_t)
+    {
+        // 조상 P만 파손 상태로 주입한다.
+        return parent == 0 ? Viewer::DetachedEdgeReason::Broken : Viewer::DetachedEdgeReason::None;
+    };
+    Viewer::CrossingSelectionDiagnostics brokenDiagnostics;
+    const auto liveDescendant = Viewer::SelectCrossingJoints({UINT32_MAX, 0, 1},
+        {Vector3(0, -1, 0), Vector3(0, 1, 0), Vector3(0, -1, 0)}, {{0, 1, 2}}, plane,
+        {1, 1, 1}, broken, &brokenDiagnostics);
+    Check(liveDescendant.size() == 1 && liveDescendant[0].NodeId == 1
+        && brokenDiagnostics.Broken == 1, "broken filter before ancestor dedup");
+
     // 허용오차 끝점은 격자 교차 함수와 같은 방향을 쓰고 공면과 미교차는 제외한다.
     for (bool flip : {false, true})
     {
@@ -136,6 +166,93 @@ static void CheckCrossingJoints()
         {{0, 1}}, plane, {1, 1}).empty(), "coplanar has no unique crossing");
     Check(Viewer::SelectCrossingJoints({UINT32_MAX, 0}, {Vector3(0, -2, 0), Vector3(0, -1, 0)},
         {{0, 1}}, plane, {1, 1}).empty(), "no crossing has no leaf fallback");
+}
+
+// 재시도 제외 집합이 대표 선택과 조상 중복 제거보다 먼저 적용되는지 검증한다.
+static void CheckExcludedParents()
+{
+    // 제외하지 않으면 조상이 자손 후보를 가리는 교차 사슬을 준비한다.
+    MeshCutting::CutPlaneData plane;
+    Check(MeshCutting::TryBuildCutPlaneData({2, 2}, AffineTransform(kIdentity), plane), "excluded plane");
+    const std::vector<uint32_t> parents = {UINT32_MAX, 0, 1};
+    const std::vector<Vector3> positions = {Vector3(0, -1, 0), Vector3(0, 1, 0), Vector3(0, -1, 0)};
+    const std::vector<std::vector<uint32_t>> palettes = {{0, 1, 2}};
+    const std::vector<uint8_t> influencing(3, 1);
+    const auto normal = Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing);
+    Check(normal.size() == 1 && normal[0].NodeId == 0, "baseline ancestor hides descendant");
+
+    // 조상을 제외하면 자손을 살리고 제외 사유와 필터 전후 수를 기록한다.
+    Viewer::CrossingSelectionDiagnostics diagnostics;
+    const auto descendant = Viewer::SelectCrossingJoints(parents, positions, palettes, plane,
+        influencing, {}, &diagnostics, {0});
+    Check(descendant.size() == 1 && descendant[0].NodeId == 1 && descendant[0].ChildNodeId == 2,
+        "excluded ancestor keeps descendant candidate");
+    Check(diagnostics.Before == 2 && diagnostics.After == 1 && diagnostics.ExcludedParents == 1,
+        "excluded parent counts");
+    Check(diagnostics.Excluded.size() == 1 && std::get<0>(diagnostics.Excluded[0]) == 0
+        && std::get<1>(diagnostics.Excluded[0]) == 1
+        && std::strcmp(std::get<2>(diagnostics.Excluded[0]), "excluded") == 0, "excluded diagnostic reason");
+
+    // 모든 P를 제외하면 재선택 없이 빈 집합이고 무관한 번호는 결과에 영향을 주지 않는다.
+    Check(Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing,
+        {}, &diagnostics, {0, 1}).empty(), "excluded set removes all candidates");
+    Check(diagnostics.ExcludedParents == 2 && diagnostics.After == 0, "all exclusions counted");
+    Check(Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing,
+        {}, nullptr, {UINT32_MAX})[0].NodeId == 0, "irrelevant exclusion preserves selection");
+}
+
+// 강제 단일 P의 선분·반공간·팔레트 보존과 비팔레트 체인을 포함한 잘못된 요청의 거절을 검증한다.
+static void CheckForcedSingleP()
+{
+    // 사각형 밖 선분에서는 기존 선택이 말단으로 돌아가는 대조군을 만든다.
+    MeshCutting::CutPlaneData plane;
+    Check(MeshCutting::TryBuildCutPlaneData({2, 2}, AffineTransform(kIdentity), plane), "forced plane");
+    const std::vector<uint32_t> parents = {UINT32_MAX, 0, 1, UINT32_MAX};
+    const std::vector<Vector3> positions = {Vector3(3, -1, 0), Vector3(3, -0.5f, 0),
+        Vector3(3, 1, 0), Vector3(10, 2, 0)};
+    const std::vector<std::vector<uint32_t>> palettes = {{0, 1, 2, 0, 3}, {2, 0}};
+    const std::vector<uint8_t> influencing = {1, 0, 1, 1};
+    const auto normal = Viewer::SelectSegmentJoint(parents, positions, palettes, plane, influencing);
+    Check(normal.Kind == Viewer::SegmentJointKind::Leaf && normal.NodeId == 2, "forced baseline leaf fallback");
+
+    // 중간 무영향 본을 건너뛴 강제 선분은 말단 대신 P를 고르고 입력 반공간을 보존한다.
+    const Viewer::ForcedSingleP singleP{0, 2, 1};
+    const auto forced = Viewer::SelectSegmentJoint(parents, positions, palettes, plane, influencing, &singleP);
+    Check(forced.Kind == Viewer::SegmentJointKind::Segment && forced.NodeId == 0
+        && forced.ChildNodeId == 2 && forced.ChildSide == 1, "forced single P ignores leaf fallback and keeps side");
+    Check(float(Length(forced.Intersection - Vector3(3, 0, 0))) < 1e-6f, "forced outside rectangle intersection");
+    Check(forced.PaletteMasks == std::vector<std::vector<uint32_t>>{{1, 0, 0, 1, 0}, {0, 1}},
+        "forced parent masks preserve palette duplicates");
+
+    // 범위 오류·역방향·다른 사슬·무영향 끝점·잘못된 반공간은 모두 재선택 없이 거절한다.
+    for (const auto& invalid : std::vector<Viewer::ForcedSingleP>{
+        {4, 2, 0}, {0, 4, 0}, {0, 0, 0}, {2, 0, 0}, {0, 3, 0}, {1, 2, 0}, {0, 1, 0}, {0, 2, 2}})
+    {
+        // 유효 말단이 있어도 무효 결과에는 선택 본과 팔레트 마스크가 없어야 한다.
+        const auto rejected = Viewer::SelectSegmentJoint(parents, positions, palettes, plane, influencing, &invalid);
+        Check(rejected.Kind == Viewer::SegmentJointKind::Invalid && rejected.NodeId == UINT32_MAX
+            && rejected.ChildNodeId == UINT32_MAX && rejected.PaletteMasks.empty(), "invalid forced P rejected without reselection");
+    }
+
+    // 잘못된 배열 길이와 순환 계층도 강제 선택 경로에서 거절한다.
+    const Viewer::ForcedSingleP invalidArrays{0, 2, 0};
+    const Viewer::ForcedSingleP invalidHierarchy{0, 1, 0};
+    Check(Viewer::SelectSegmentJoint(parents, {}, palettes, plane, influencing, &invalidArrays).Kind
+        == Viewer::SegmentJointKind::Invalid, "forced invalid positions rejected");
+    Check(Viewer::SelectSegmentJoint(parents, positions, palettes, plane, {}, &invalidArrays).Kind
+        == Viewer::SegmentJointKind::Invalid, "forced invalid influence size rejected");
+    Check(Viewer::SelectSegmentJoint({1, 0}, {Vector3(0, -1, 0), Vector3(0, 1, 0)},
+        {{0, 1}}, plane, {1, 1}, &invalidHierarchy).Kind
+        == Viewer::SegmentJointKind::Invalid, "forced cyclic hierarchy rejected");
+
+    // 강제 끝점이 팔레트에 없어도 P 위쪽의 순환과 범위 밖 부모를 거절한다.
+    const std::vector<Vector3> unpalettedPositions = {Vector3(0, -1, 0), Vector3(0, 1, 0), Vector3(kZero)};
+    Check(Viewer::SelectSegmentJoint({1, 0, UINT32_MAX}, unpalettedPositions,
+        {{2}}, plane, {1, 1, 1}, &invalidHierarchy).Kind
+        == Viewer::SegmentJointKind::Invalid, "forced unpaletted cyclic chain rejected");
+    Check(Viewer::SelectSegmentJoint({99, 0, UINT32_MAX}, unpalettedPositions,
+        {{2}}, plane, {1, 1, 1}, &invalidHierarchy).Kind
+        == Viewer::SegmentJointKind::Invalid, "forced unpaletted out-of-range parent rejected");
 }
 
 // 형제 그룹의 고정 팔레트와 LCA 부착 및 단일 본의 기존 규칙 동등성을 검증한다.
@@ -299,7 +416,7 @@ static void CheckTriangleMaskCompaction()
         && result.Bytes.size() == 20, "mixed section alignment");
 }
 
-// GPU 없이 패치 참조 계산과 압축 IB의 합성 사례를 실행한다.
+// GPU 없이 선택 제약·패치 참조 계산·압축 IB의 합성 사례를 실행한다.
 int main()
 {
     // 압축 IB의 원본 형식·순서·실패 보존 계약을 검사한다.
@@ -308,6 +425,8 @@ int main()
     // 다중 본 순수 함수의 교차 집합 계약을 먼저 검사한다.
     CheckRigCutJoints();
     CheckCrossingJoints();
+    CheckExcludedParents();
+    CheckForcedSingleP();
     CheckCutBodyGroups();
 
     // 중복 팔레트·동점·서로 다른 mesh 시작 위치를 GPU 정수 규칙으로 검사한다.
