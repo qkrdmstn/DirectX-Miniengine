@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
 
 # 임의 위치 다중 본 절단 (MA)
 
