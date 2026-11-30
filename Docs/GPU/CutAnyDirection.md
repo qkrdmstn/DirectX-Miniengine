@@ -1,17 +1,21 @@
-상태: 설계안 — 기준 master `87b5aeca` (2026-11-30)
+상태: 설계안 — D7·Static 동등성 반영 2026-11-30, CA-1 구현(미커밋)
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
 ## 목표
 
-절단면의 위치와 방향에 상관없이 절단 결과를 게시한다. 거절은 평면이 메시에 닿지 않는 경우와 진단 주입에서만 허용한다.
+"스켈레탈 메시를 스태틱 메시처럼 마음대로 자를 수 있도록 해봐 알겠지?"
+
+- 판단 기준: Static 절단이 게시하는 평면(위치·방향·크기, 연속 절단 포함)은 스켈레탈에서도 게시한다. 관절 있는 조각은 ragdoll B, 관절 없는 조각은 독립 조각이다. Static과 결과가 다른 경우는 결함으로 단계에 넣는다.
+- Static 동등성: Static은 교선이 사각형을 벗어나면 그 메시 절단 전체를 거절하고, uncapped여도 구멍 난 채 게시한다. D3의 사각형 기준(사각형 안 교차 성분 + 기존 패치와 겹치는 성분)은 Static 게시 경우를 모두 포함하므로 유지한다. 목표는 uncapped 0 게시이며, 잔존 사례는 D6의 미결 사항이다.
 
 - 대상: 세로·길이 방향, 기울인 평면, CesiumMan 가슴·목·허벅지, 이미 잘린 조각을 다시 자르는 연속 절단.
+- 사각형 안에서 평면이 지나간 곳은 모두 잘린다.
+- 단면 loop를 가짜로 drop해 지나간 단면을 이어 붙이지 않는다.
+- 상체 가로 절단(MA 행렬 03, 척추+양팔)에서 평면이 팔을 지나면 팔도 잘린다.
+- MI 조상 중복 제거로 P가 척추 하나만 남아 팔이 통째로 상체를 따라가는 동작과 Xbot 03 게시의 팔 단면 loop drop은 잘못된 동작이다.
 - 시험 세트(2026-11-30, master `87b5aeca`): 세로 10건은 전부 거절, 다양한 절단 23건(31요청) 중 9요청이 거절됐다. 크래시는 0이다.
-- 기반 문서
-  - [MultiBoneCutAnywhere.md](MultiBoneCutAnywhere.md)(MA): 후보 선택, 무변경 거절
-  - [MeshIslandMultiBoneCut.md](MeshIslandMultiBoneCut.md): 격자 섬 판정
-  - [AttachedPatchRecut.md](AttachedPatchRecut.md): 독립 Static 조각
+- 기반: [MA](MultiBoneCutAnywhere.md)(후보 선택·무변경 거절), [MI](MeshIslandMultiBoneCut.md)(격자 섬 판정), [AR](AttachedPatchRecut.md)(독립 Static 조각).
 
 ## 원인 (조사 메모 요약, Codex 2026-11-30)
 
@@ -26,16 +30,14 @@
 ## 결정
 
 **D1. 진단을 먼저 보존한다.**
-- 요청·시도마다 다음을 SP6 로그(MASTAT 계열)에 남긴다.
-  - loop별 bad와 cap 완료 여부
-  - `failedEarSegments`, `badBoundaryMask`
-  - 열린 경계 선분 수
+- 요청·시도마다 loop별 bad·cap 완료 여부, `failedEarSegments`, `badBoundaryMask`, 열린 경계 선분 수를 SP6 로그(MASTAT 계열)에 남긴다.
 - 시험 세트 두 개(세로 10건, 다양한 절단 23건)를 `Tools/CutPerf/Run-CutVariety.ps1`로 저장소에 넣는다.
 
 **D2. 선택 경로를 MASEL 결과 하나로 통일한다.**
-- MA 요청에서 교차 P가 0개면 단일 fallback으로 가지 않는다.
-  - 이때는 `selected.NodeId`·incoming 검사를 건너뛰고 D3·D4 경로(P=0, 관절 break 없음)로 처리한다.
-  - 평면이 메시에 닿지 않으면 "no crossing"으로 거절한다.
+- MASEL P는 교차 후보 집합이다. `SelectMultiCut`이 `SelectCrossingJoints`에 MA 전용 중첩 선택 옵션을 전달해 조상 중복 제거를 해제한다(D7). CA-2는 MASEL 진단까지 하고 게시를 보류한다.
+- D4로 실제 분리·anchor 병합을 판정한 뒤 최종 몸체·break 집합을 확정한다.
+- 중첩 P도 `BuildJointUnionMasks`의 P별 본 OR를 유지한다. 공유 weight·D3 추가 성분은 provenance당 1회 추출·제거한다. 추출 마스크는 D4 소유권이 아니다.
+- MA 요청에서 P=0이면 단일 fallback 없이 `selected.NodeId`·incoming 검사를 건너뛰고 D3·D4 경로(관절 break 없음)로 처리한다. 평면이 메시에 닿지 않으면 "no crossing"으로 거절한다.
 - P가 1개면 MASEL이 고른 P를 그대로 쓴다. 기존 `ForcedSingleP` 경로를 재사용하며, `SelectSegmentJoint`의 rect 밖 leaf fallback은 쓰지 않는다.
 - `OnCutResult`의 단일 A/B 분기는 P≥1에서 유지한다.
 
@@ -67,10 +69,13 @@
   - 각 P_i의 자식 joint에 대해서도 같은 방식으로 자식 anchor를 둔다. weight 다수결은 쓰지 않는다. 떨어진 살점에도 원래 관절의 weight가 남기 때문이다.
 - 주인 규칙
   - 루트 anchor를 포함한 성분 → A
-  - P_i 자식 anchor만 포함한 성분 → B_i
-  - anchor가 없는 성분 → 독립 Static 조각
+  - 각 P_i 자식 anchor를 포함한 분리 성분 → 각자의 B_i(D7의 중첩 P 포함)
+  - 관절 anchor가 정말 없는 성분만 → 독립 Static 조각
   - 루트와 자식 anchor가 한 성분에 함께 있으면 그 P_i는 실제로 분리되지 않은 것이다. 그 P_i는 break에서 빼고 A로 둔다.
-  - 자식 anchor 여러 개가 한 성분에 있으면 가장 위 P_i 하나의 B로 합친다.
+  - 자식 anchor 여러 개가 실제로 같은 연결 성분에 남은 경우만 가장 위 P_i의 B로 합치며, 중첩 P의 분리된 자손 토막은 합치지 않는다(D7).
+  - `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` 귀속도 이 연결 성분으로 정한다. 자손 절단 부모 쪽은 B_parent, 자식 쪽은 B_j다. 한 몸체가 양쪽 반공간 삼각형을 소유할 수 있다.
+  - P 대응 여부로 loop를 drop하지 않는다. P=0·독립 조각 단면도 보존한다.
+  - `BuildCutBodyGroups`(현재 nested roots 거절, 테스트 `nested roots rejected`)·attachment·Frozen·break 목록은 최종 집합을 쓴다.
 - 게시
   - 독립 조각: posed 위치로 굽고, `BuildDetachedCollision` → Attachment 없는 게시 → `PhysicsSystem::SyncBodies` 순서를 따른다(AR 반대쪽 조각과 같은 처리).
   - `PrepareMultiPublication`에 독립 조각 준비 분기를 더하고, `ConsumeMultiBreak`의 mask 1회 게시에 합친다.
@@ -84,29 +89,48 @@
 
 **D6. 남는 cap 실패는 D1 진단을 근거로 고친다.**
 - bad=2 판정을 CPU와 GPU에서 맞추고, ear 실패 loop를 보정한다. 대상은 D3 이후에도 uncapped가 남는 사례뿐이다.
-- MA-5f의 uncapped 거절 안전장치는 유지한다.
+- 목표는 uncapped 0 게시다. 미결: CA-6 뒤에도 남는 사례가 있으면 MA-5f 거절 유지 대 구멍 채 게시(Static 동등)를 사용자 결정으로 올린다. 이는 MA-5 D5(a) 변경이며, 결정 전에는 거절 안전장치를 유지한다.
 
-## 단계 (단계당 한 개념, 약 300줄, Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋)
+**D7. 중첩 P**
+- 사각형 안에서 평면과 교차하는 본 구간은 조상·자손 관계여도 모두 P로 남긴다.
+- MA 경로에서는 MI 결정 "조상이 끊기면 자손 관절은 끊지 않는다"(조상 중복 제거)를 대체하며, Legacy single 경로는 그대로 둔다.
+- 최종 분리 집합은 D4로 정하며, 실제 분리된 각 P_i의 자식 쪽은 ragdoll 몸체 B_i다.
+- 중첩된 자손 P_j의 자식 쪽 토막(예: 평면 아래 팔뚝)은 B_parent에 합치지 않고 별도 B_j로 떨어뜨린다.
+- B_parent는 P_j 위쪽(부모 쪽)만 갖는다.
+- `PrepareBreak`·`BreaksConflict`·`BreakConstraints`의 subtree 중복 거절 계약을 바꾼다. 최종 분리 집합을 사전 검증하고, 제거 constraint는 Enable에서 제외하며, 공유 body 상태 변경은 1회만 한다. 전체 성공 후 `ConsumeMultiBreak`로 게시한다. 정렬·batch 분할로 대체하지 않는다.
+- `BuildCutBodyGroups`와 `BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord`의 Frozen·분리 이력도 최종 집합으로 검증한다.
+- D4의 각 P_i 자식 anchor는 각자의 B_i에 속하며, 독립 Static은 관절 anchor가 정말 없는 조각에만 쓴다.
+- 두 단계를 넘으면 단계 분할, 회귀 실패면 미완이다. anchor 있는 토막의 Static 전환은 D4·rig/분리 이력·완료 조건을 함께 바꾸는 별도 설계 변경이며 D7 완료가 아니다.
+
+## 단계 (단계당 한 개념, 약 300줄, Codex 구현 → 별도 Codex 리뷰 → Debug/Release 검증 → 사용자 확인·커밋)
 
 | 단계 | 내용 |
 | --- | --- |
 | CA-1 | D1 진단 보존 + `Run-CutVariety.ps1` |
-| CA-2 | D2 선택 통일(P=0 경로 진입, P=1 MASEL 고정, leaf fallback 금지) |
+| CA-2 | D2 선택 통일(P=0·P=1·leaf fallback 금지)·MA 전용 중첩 선택 옵션 + MASEL 진단, 게시 보류 |
 | CA-3a | 로드 때 welded-edge 인접 표 + 절단 때 posed 부호·교차 성분, 진단 로그와 비용 측정만 |
-| CA-3b | 교차 성분을 추출 마스크에 더하기(`PatchExtractCS` 입력 확장) |
-| CA-4a | 절단 뒤 연결 그래프(원본 잔여 + 결과 조각), 진단만 |
-| CA-4b | anchor 규칙으로 A/B_i/독립 분류, 진단만 |
-| CA-4c | 독립 조각 준비(굽기·충돌) |
-| CA-4d | 게시 통합(mask 1회, P=0 경로) |
+| CA-3b | 교차 성분 추출 마스크 확장(`PatchExtractCS`), provenance당 1회 추출·제거 |
+| CA-4a | 절단 뒤 연결 그래프(원본 잔여 + 결과 조각), 중첩 P 포함 진단만 |
+| CA-4b | anchor로 A/B_i/독립 분류·최종 집합 판정, 중첩 P 포함 진단만 |
+| CA-4c | 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` |
+| CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` |
+| CA-4e | 최종 group/attachment·Frozen: `BuildCutBodyGroups`·`BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord` |
+| CA-4f | 독립 조각 준비(굽기·충돌) |
+| CA-4g | 게시 통합(mask 1회·P=0 경로·최종 집합 적용) |
 | CA-5a | 공통 요청 진입점 |
 | CA-5b | 재절단 순서·부분 성공 기록 |
-| CA-6 | 남은 cap 실패 보정(D1 근거가 있을 때만) |
-| CA-7 | 시험 세트 3종 재실행·문서·기본값 확인 |
+| CA-6 | 남은 cap 실패 보정(D1 근거), 잔존 uncapped는 D6 사용자 결정 |
+| CA-7a | Static 대조 runner: 요청 순간 posed 전체 메시를 Static으로 굽기 → 같은 평면 목록을 `RequestAll`로 순차 제출 → 연결 성분 수로 정규화해 "Static 게시 => skeletal 게시" 비교; cap-loop·uncapped·failed-ear는 보조 |
+| CA-7b | 시험 세트 3종·기존 회귀 재실행·문서·기본값 확인, Static 대비 차이는 해당 단계 결함으로 추적 |
+
+## CA-1 구현 근거
+
+CA-1은 미커밋 구현·Release 33사례/43요청 검증(PASS 23·REJECTED 20·CRASH 0·MAEXC 0)을 기록했다. [상세 진단·빌드·회귀 근거](CutAnyDirectionEvidence.md).
 
 ## 완료 조건
 
 1. 세로 10건, 다양한 절단 23건, MA 행렬 21칸 모두 크래시 0, MAEXC 0이다.
-2. 거절은 "평면이 메시에 닿지 않음"과 진단 주입 칸에서만 나온다.
+2. 같은 평면 목록에서 Static이 게시한 요청은 skeletal도 모두 게시한다(위치·방향·크기·연속 절단 포함). 거절은 "평면이 메시에 닿지 않음"과 진단 주입 칸에서만 나오며 D6 미결은 완료 전에 해결한다.
 3. 게시된 결과는 다음을 모두 만족한다.
    - uncapped 0, SKINSTALE 0
    - 성분별로 닫힘
@@ -114,10 +138,13 @@
    - 몸체 수가 anchor 규칙과 일치
 4. 실패한 요청은 장면을 바꾸지 않는다. 단, D5의 재절단 부분 성공은 기록하고 예외로 둔다.
 5. 다음 경우를 각각 한 번 이상 검증한다.
-   - UV seam, 다중 section(Xbot)
+   - UV seam, 다중 section(Xbot), 중첩 공유 weight·기존 제거 mask에서도 provenance당 1회 추출·제거
    - 영점 꼭짓점·변·면이 평면 위에 놓인 경우
    - 연속 절단
    - "닿기만 함"(분리 없음)과 실제 분할의 구분
-6. 기존 회귀(패치·break·xbot·recut·rig 검사, 기본 다중 데모)가 PASS이고, D3D12 ERROR 0이다.
-7. 단일 본 수평 절단 결과가 CA 이전과 같다. 기존 비교 로그(MA-6 A/B)와 diff 0이어야 한다.
+6. 기존 회귀(패치·break·xbot·recut·rig 검사, 기본 다중 데모)가 PASS이고, D3D12 ERROR 0이다. 중첩 P의 최종 집합·constraint 제거·공유 body 1회 변경·전체 성공 후 게시와 group/attachment·Frozen 이력을 검증한다.
+7. 단일 본 수평 절단은 기존 비교 로그(MA-6 A/B)와 diff 0을 유지한다.
+   - 중첩 P는 교차가 2개 이상이고 조상·자손 관계로 중첩될 때만 생긴다.
 8. 사용자 육안 확인(세로·연속·몸통 절단 각 1건 이상).
+9. MA 행렬 03은 두 모델 모두 척추·양팔 단면을 보존하며 anchor 분리 그룹은 A/B_척추/B_왼팔/B_오른팔 4개다. 물리 body handle 수·component 수는 따로 기록하고 anchor 없는 추가 성분은 D4로 게시·보고한다.
+10. Static 대조는 요청 순간 같은 posed bake를 쓴다(bind pose·cut-time 0 대체 불가). Static의 side별 component 수를 연결 성분 수로 정규화한다. cap-loop·uncapped·failed-ear는 보조 지표이며 `LastUncapped`는 선분 수다. P=0·독립 조각에도 단면 drop이 없다.
