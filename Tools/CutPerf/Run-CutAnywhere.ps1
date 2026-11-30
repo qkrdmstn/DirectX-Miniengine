@@ -194,7 +194,7 @@ function Read-CutLog([string]$Path) {
     return $res
 }
 
-# 사례의 종료 코드와 로그로 CRASH/FAIL/EXPECTED-REJECT/REJECTED/PASS를 판정한다.
+# 사례의 종료 코드와 로그로 판정하고 CesiumMan 주입 2는 attempt 1 uncapped 거절을 기대한다.
 function Get-CaseClass([hashtable]$Case, [hashtable]$Run, [hashtable]$Log) {
     # 비정상 종료와 시간 초과는 최우선으로 CRASH이다.
     $expected = $Case.planes.Count
@@ -216,7 +216,15 @@ function Get-CaseClass([hashtable]$Case, [hashtable]$Run, [hashtable]$Log) {
     # 실패 주입 칸은 주입이 실제로 적용되었는지 마지막 MASTAT로 확인한다.
     $final = @($Log.stats.Values)[-1]
     if ($Case.inject -eq 1 -and -not ($final.attempt -eq '1' -and $final.outcome -eq 'rejected' -and $final.reason -match 'Missing')) { return 'FAIL' }
-    if ($Case.inject -eq 2 -and -not ($final.attempt -eq '1' -and $final.outcome -eq 'published')) { return 'FAIL' }
+    if ($Case.inject -eq 2) {
+        # CesiumMan 10은 재시도 열린 경계 거절이며 Xbot의 기존 게시 기대값은 유지한다.
+        if ($Case.model -eq 'CesiumMan') {
+            if (-not ($final.attempt -eq '1' -and $final.outcome -eq 'rejected' -and $final.reason -match '^uncapped [1-9][0-9]*$')) { return 'FAIL' }
+        } elseif (-not ($final.attempt -eq '1' -and $final.outcome -eq 'published')) { return 'FAIL' }
+    }
+
+    # 일반 칸과 주입 칸의 열린 경계 거절은 사유 열을 유지한 별도 합계로 집계한다.
+    if (@($Log.stats.Values | Where-Object { $_.outcome -eq 'rejected' -and $_.reason -match '^uncapped [1-9][0-9]*$' }).Count) { return 'REJECTED' }
 
     # 주입 칸이 아닌데 최종 거절이 있으면 PASS가 아니라 REJECTED로 구분한다.
     if (-not $Case.inject -and @($Log.stats.Values | Where-Object { $_.outcome -eq 'rejected' }).Count) { return 'REJECTED' }

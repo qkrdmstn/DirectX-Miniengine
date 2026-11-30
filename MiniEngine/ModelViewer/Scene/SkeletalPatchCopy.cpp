@@ -6309,7 +6309,7 @@ namespace Viewer
         m_BodyState = PatchBodyState::InProgress;
     }
 
-    // 결과 실패는 거절로 소비하고 Missing 재시도는 원래 사용자 사각형을 유지한다.
+    // Missing 재시도를 먼저 판정하고 열린 경계 결과는 분류·압축과 게시 전에 거절한다.
     bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
         // 새 C로 삭제한 이전 복사본의 늦은 결과도 격리한다.
@@ -6359,10 +6359,13 @@ namespace Viewer
                 inputs[side] = piece->GetGeometry()->GetGenerated();
             }
 
-            // skin이 있을 때만 분류·압축과 기존 단일 P 폴백을 수행한다.
+            // loop 실패는 기존 재시도·진단 규칙으로 먼저 판정하고 단일 P 폴백 여부를 보존한다.
+            CutPerf::Cpu cutPerfBodies("OnCutResult-classify-compact-submit");
+            cutPerfBodies.Active = cutPerfBodies.Active && bool(m_SkinPatch);
+            RelabelResult relabel;
+            bool classifyBodies = true;
             if (m_SkinPatch)
             {
-                CutPerf::Cpu cutPerfBodies("OnCutResult-classify-compact-submit");
                 try
                 {
                     // 강제 단일 P의 loop 분류도 요청에서 고정한 B 반공간을 사용한다.
@@ -6376,7 +6379,7 @@ namespace Viewer
                     const auto preparedOwner = m_CopyOwner;
                     const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
                     const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
-                    const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle, m_Retry.Attempt);
+                    relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle, m_Retry.Attempt);
                     if ((m_BodySides.size() > 2 || m_ForcedSingle) && relabel.Failure != LoopFailure::None)
                     {
                         const char* failure = relabel.Failure == LoopFailure::Missing ? "Missing"
@@ -6420,7 +6423,44 @@ namespace Viewer
                     }
                     if (relabel.Failure == LoopFailure::Exception)
                         throw std::runtime_error("RelabelCapLoops failed");
+                }
+                catch (const std::exception& error)
+                {
+                    // 다중 요청의 loop 예외는 기존 사유로 거절한다.
+                    if (m_BodySides.size() > 2 || m_ForcedSingle)
+                    {
+                        RejectCutResult(scene, error.what());
+                        return true;
+                    }
 
+                    // 단일 P의 loop 예외는 기존 A/B 폴백을 유지한다.
+                    classifyBodies = false;
+                    DiscardBodyCompaction();
+                    m_BodyState = PatchBodyState::Failed;
+                    WritePatchLogSafely([&error]()
+                    {
+                        // 실패 로그도 예외를 격리하여 A/B 준비를 계속한다.
+                        return std::string("MI3c ERROR: ") + error.what() + "; existing A/B path preserved\n";
+                    });
+                }
+            }
+
+            // cutter readback의 원본 수치를 모든 몸체·시도에 적용하고 새 재시도는 예약하지 않는다.
+            uint32_t rejectUncapped = 1;
+            CommandLineArgs::GetInteger(L"ma-reject-uncapped", rejectUncapped);
+            if (rejectUncapped && cutting.LastUncapped > 0)
+            {
+                // 동기 정리·HUD 복사·로그 기록이 끝날 때까지 사유 문자열을 소유한다.
+                const std::string failure = "uncapped " + std::to_string(cutting.LastUncapped);
+                RejectCutResult(scene, failure.c_str());
+                return true;
+            }
+
+            // 공통 거절 검사를 통과한 skin만 기존 분류·압축과 단일 P 폴백을 수행한다.
+            if (m_SkinPatch && classifyBodies)
+            {
+                try
+                {
                     // 실제 loop 집합으로 cap 귀속을 검사한 뒤에만 분류와 압축을 제출한다.
                     std::set<uint32_t> real(relabel.Loops.begin(), relabel.Loops.end());
                     real.erase(UINT32_MAX);
@@ -6453,6 +6493,9 @@ namespace Viewer
                     });
                 }
             }
+
+            // 기존 CPU 구간은 loop 검사와 분류·압축 제출을 함께 측정한다.
+            cutPerfBodies.End();
 
             // 원본 게시 전 준비 owner의 두 조각은 모든 pass에서 계속 숨긴다.
             if (!m_OffsetCopy)
