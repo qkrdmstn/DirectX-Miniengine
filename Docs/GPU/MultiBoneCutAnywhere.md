@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e 행렬 실행·판정 완료(2026-11-30, CRASH 0·SKINSTALE 0, MA-5 완료), D5 결정 (a) 거절(2026-11-30), MA-5f D5 uncapped 거절 `1a445b5d`·행렬 재실행 완료(2026-11-30, CRASH 0·SKINSTALE 0), MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중(MA-6a·6b 완료, 사용자 육안 확인 대기) — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e 행렬 실행·판정 완료(2026-11-30, CRASH 0·SKINSTALE 0, MA-5 완료), D5 결정 (a) 거절(2026-11-30), MA-5f D5 uncapped 거절 `1a445b5d`·행렬 재실행 완료(2026-11-30, CRASH 0·SKINSTALE 0). 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖. MA-6a 기본 on `dd7ca951`, MA-6b 검증 완료(2026-11-30). 완료 조건 8(사용자 육안 확인)은 사용자 몫
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -10,7 +10,7 @@
 - 결과가 잘못되면 장면을 바꾸지 않고 요청을 거절한다.
 - 프로그램이 비정상 종료하지 않는다.
 
-모든 검증을 통과하면 `-skeletal-multi-cut`의 기본값을 1로 바꾼다.
+MA-6a(`dd7ca951`)에서 `-skeletal-multi-cut`의 기본값을 1로 바꿨으며, MA-6b에서 검증했다. 진단 옵션에 따른 기본값 예외는 아래 MA-6 검증 절을 따른다.
 
 다중 절단의 기반 구조는 [MeshIslandMultiBoneCut.md](MeshIslandMultiBoneCut.md)를 따르고, 기존 패치의 분리 이력은 [PatchStaleFrozenJoints.md](PatchStaleFrozenJoints.md)를 따른다. 이 문서는 후보 선택, 실패 처리, 검증만 바꾼다.
 
@@ -111,7 +111,7 @@ struct MultiRetryState
 | MA-3 | 완료 — D3 잔여 예외 경계: `OnCutResult` null·복사, 두 몸체 `FinishCutResult`, `QueueBreak(s)` + missing-loop 주입 인자 |
 | MA-4 | MA-4a 선택 제약 `590f217c`; MA-4b 요청 연결 `3d39c736`; MA-4c Missing 재시도 예약 `b9cea0fc`; MA-4d HUD 최종 거절 사유·문서 완료(구현, 미커밋) |
 | MA-5 | 임의 절단면 테스트 인자(모델 공간 중심·법선·반폭·반높이, 카메라 고정) + 검증 행렬 + uncapped 계측 |
-| MA-6 | (D5 결정 뒤) 기본값 1 전환, 문서·README·CodeMap 동기화 |
+| MA-6 | MA-6a·6b 완료, 사용자 육안 확인 대기 — MA-6a 기본값 1 전환 `dd7ca951`, MA-6b 회귀·기본값 행렬·D3D12 검증 완료(2026-11-30), 문서·README·CodeMap 동기화; 완료 조건 8 사용자 확인 대기 |
 
 - 절단 지연 최적화(L1~L5)가 같은 파일을 고치므로, MA-1은 L5 커밋 뒤에 시작한다.
 
@@ -119,7 +119,7 @@ struct MultiRetryState
 
 모든 검증은 `-cut-perf-quiet 0`으로 한다.
 
-주의: missing·stale·fail·reject 주입은 P가 2개 이상일 때 발동한다. 단, missing 주입은 `Crossings.size() > 1 || forcedSingle` 조건이므로 재시도로 남은 강제 단일 P에서도 발동한다. 다중 경로 검증에는 `-skeletal-union-checks 1`을 함께 쓴다. `-skeletal-multi-missing 1`은 매 시도 실패, `2`는 첫 시도만 실패한다.
+주의: missing·stale·fail·reject 주입은 P가 2개 이상일 때 발동한다. 단, missing 주입은 `Crossings.size() > 1 || forcedSingle` 조건이므로 재시도로 남은 강제 단일 P에서도 발동한다. 다중 경로 검증에는 `-skeletal-union-checks 1 -skeletal-multi-cut 1`을 함께 쓴다(MA-6a의 진단 기본값 예외). `-skeletal-multi-missing 1`은 매 시도 실패, `2`는 첫 시도만 실패한다.
 
 1. Xbot 양 허벅지 다중 절단이 정상 종료하고, `MASEL`에 손가락 P20·P24가 사각형 밖 사유로 제외된다.
 2. CesiumMan 연속 다중 절단의 두 번째 요청에서 P4/child7이 분리 사유로 제외되고 게시가 성공한다.
@@ -200,3 +200,35 @@ struct MultiRetryState
 - HUD·MASTAT 사유: `MAHUD reason=uncapped 44`, 재시도 칸은 `uncapped 10 (after retry)`. uncapped 거절은 재시도를 예약하지 않는다.
 - 견고성 메모: 판정은 `cutting.LastUncapped`를 쓴다. 패치 경로는 한 번에 한 cut만 제출하고 다음 제출 전에 결과를 drain하므로 다른 결과 값과 섞이지 않는다(독립 리뷰 확인). 동시 제출을 허용하게 되면 결과별 `Uncapped`를 항상 채워 판정해야 한다.
 - 실행 메모: `powershell -File`로 부르면 `$PSScriptRoot` 기본 경로가 비어 실패했고, `-Exe`·`-WorkDir`를 명시해 실행했다.
+
+### MA-6 검증 (2026-11-30)
+
+환경: `dd7ca951`(MA-6a), Release·Debug, NVIDIA GeForce MX450, 드라이버 32.0.15.9186(591.86), 보조 Intel Iris Xe.
+`SkeletalPatchCopy::RequestBody`의 `-skeletal-multi-cut` 기본값은 1이다. 단, `-skeletal-union-checks`나 `-skeletal-recut-repro`가 0이 아니면 기본 0이며 명시 값이 우선한다.
+`Run-CutPerf.ps1`의 단일 본 측정 4종은 `-skeletal-multi-cut 0`을 명시한다.
+
+완료 조건 6: control `9d85683c`(기본 0)과 새 Release의 `-skeletal-multi-cut 0`을 같은 인자·프레임으로 비교했다. 선택·MI 로그(`Skeletal patch target=`, `Skeletal patch selected`, `MASEL`, `MI*`)에서 ms·ID·주소를 제거했다.
+
+| 비교 | 프레임 | 비교 줄 수(control/새 exe) | exit(control/새 exe) | diff |
+| --- | --- | --- | --- | --- |
+| A Xbot RightUpLeg 단일 | 480 | 22/22 | 0/0 | 0 |
+| B CesiumMan leg_joint_R_1 단일 | 480 | 21/21 | 0/0 | 0 |
+| C CesiumMan 03 척추+양팔(중심 -0.02,0.95,0.07, 법선 0,1,0, 반폭·반높이 0.4) | 900 | 8/8 | 1/1(uncapped 기대 거절) | 0 |
+
+- RS/AR-4: RS2b copy/K position·skin·kframe·endpoint·RS3 boundary·RS4 두 번째 재절단·AR4 5개 판정 모두 PASS, exit 0.
+- ST-4: other-owner(case1~3)·rejected·cancelled·reset-cancel·stale의 snapshots/history 모두 PASS, exit 0. 기존 `SP7e2 pass=4 fail=0 n/a=2`도 유지했다.
+- ST-4 3회 절단(RightUpLeg → LeftUpLeg → RightArm, 720프레임): 모두 published, SKINSTALE=0·skin_checked=1·cpu=exact·paletteFinite=1, exit 0. `CutPerf::Enabled` 조건 때문에 후속 절단에는 `-cut-perf-log <파일>`이 필요했다.
+
+기본값 행렬: multi-cut 인자를 생략하되 09/10은 union-checks 때문에 `-skeletal-union-checks 1 -skeletal-multi-cut 1`을 명시했다. 21칸 합계 PASS 13, FAIL 2(Xbot 09/10 기존 `MAEXC MI4h1 transformed selection mismatch`), CRASH 0, EXPECTED-REJECT 1, REJECTED 5, SKINSTALE(checked) 0으로 MA-5f와 분류가 모두 같다.
+CesiumMan 07은 uncapped 10/13/14로 세 번째 값이 MA-5f의 13과 다르지만 3요청 모두 거절되어 분류는 같다.
+
+완료 조건 7: Release·Debug 빌드 오류 0, Debug assert 없음. `-debug 1` 출력을 실행 전부터 종료 후까지 네이티브 DBWIN 수집기(DBWIN_BUFFER 이벤트·매핑 구독)로 수집했다.
+
+| 실행 | exit | D3D12 ERROR | CORRUPTION | D3D12 WARNING | DXGI ERROR |
+| --- | --- | --- | --- | --- | --- |
+| Release (a) ST-4 3회 절단, 기본 다중 경로, 720프레임 | 0 | 0 | 0 | 731 | 1 |
+| Release (b) Xbot 01, 기본값, 900프레임 | 0 | 0 | 0 | 911 | 1 |
+| Debug (b) 같은 인자 | 0 | 0 | 0 | 23 | 0 |
+
+(a)는 요청 1/2/3 모두 published, (b)는 Release·Debug 모두 published·SKINSTALE=0·skin_checked=1이다. Release 각 실행의 DXGI ERROR 1건은 기존 `IDXGISwapChain::GetContainingOutput ... #80`(swapchain 어댑터·출력 불일치) 소견이며 Debug에는 없다. WARNING은 기존 중복 subresource barrier(#1008) 계열이다.
+완료 조건 6·7 검증을 마쳤으며 완료 조건 8(사용자 육안 확인)은 사용자 몫이다.
