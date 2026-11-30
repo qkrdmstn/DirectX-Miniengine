@@ -2974,14 +2974,17 @@ namespace Viewer
             return;
         }
 
-        // 명시 옵션에서만 최상위 교차 P 집합을 몸체별 준비 입력으로 고정한다.
-        uint32_t multiCut = 0;
+        // 합집합 진단과 재절단 재현은 기본 단일 경로로 두고 명시적 다중 절단 값을 우선한다.
+        uint32_t unionChecks = 0;
+        uint32_t recutRepro = 0;
+        CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks);
+        CommandLineArgs::GetInteger(L"skeletal-recut-repro", recutRepro);
+        uint32_t multiCut = (unionChecks || recutRepro) ? 0 : 1;
         CommandLineArgs::GetInteger(L"skeletal-multi-cut", multiCut);
         UnionCutRequest unionCut;
         if ((constrained || multiCut) && !influence && !m_OffsetCopy)
         {
             const Matrix4 sourceWorld(mesh->GetWorldTransform(target->GetTransform()));
-            uint32_t unionChecks = 0;
             CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks);
             if (unionChecks && !constrained)
                 unionCut = CheckJointUnion(*mesh, sourceWorld,
@@ -3498,7 +3501,6 @@ namespace Viewer
         m_Diagnostic = diagnostic;
         m_Plane = plane;
         // 명시한 옵션에서만 별도 합집합 추출을 검증하고 형제 P_i 쌍을 받는다.
-        uint32_t unionChecks = 0;
         if (!constrained && !m_MultiPrepare && CommandLineArgs::GetInteger(L"skeletal-union-checks", unionChecks) && unionChecks)
             unionCut = CheckJointUnion(*mesh, world, target->GetModelInstance()->GetPoseParents(), m_ModelName,
                 HasDetachHistory(target->GetId()));

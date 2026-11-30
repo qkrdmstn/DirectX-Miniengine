@@ -86,12 +86,13 @@ if (-not $packaged -and (Get-Command git -ErrorAction SilentlyContinue)) {
 }
 
 # ---------------------------------------------------------------- model definitions
+# 기존 단일 본 측정은 다중 절단을 끄고 다중 허벅지 장면만 명시적으로 켠다.
 $modelInfo = @{
-    'Xbot'      = @{ Demo = 1; Bone = 'mixamorig:RightUpLeg'; Second = 'mixamorig:LeftUpLeg'; CutTime = '8.3' }
-    'CesiumMan-UpperArm' = @{ Demo = 2; Bone = 'Skeleton_arm_joint_L__4_'; Second = ''; CutTime = '0'; Asset = 'CesiumMan' }
+    'Xbot'      = @{ Demo = 1; Bone = 'mixamorig:RightUpLeg'; Second = 'mixamorig:LeftUpLeg'; CutTime = '8.3'; Opt = '-skeletal-multi-cut 0' }
+    'CesiumMan-UpperArm' = @{ Demo = 2; Bone = 'Skeleton_arm_joint_L__4_'; Second = ''; CutTime = '0'; Asset = 'CesiumMan'; Opt = '-skeletal-multi-cut 0' }
     'Xbot-MultiThigh' = @{ Demo = 1; Bone = 'mixamorig:RightUpLeg'; Second = ''; CutTime = '0'; Asset = 'Xbot'; Opt = '-skeletal-multi-cut 1' }
-    'CesiumMan-Spine' = @{ Demo = 2; Bone = 'Skeleton_torso_joint_2'; Second = ''; CutTime = '0'; Asset = 'CesiumMan' }
-    'CesiumMan' = @{ Demo = 2; Bone = 'leg_joint_R_1';        Second = 'leg_joint_L_1';        CutTime = '8.98' }
+    'CesiumMan-Spine' = @{ Demo = 2; Bone = 'Skeleton_torso_joint_2'; Second = ''; CutTime = '0'; Asset = 'CesiumMan'; Opt = '-skeletal-multi-cut 0' }
+    'CesiumMan' = @{ Demo = 2; Bone = 'leg_joint_R_1';        Second = 'leg_joint_L_1';        CutTime = '8.98'; Opt = '-skeletal-multi-cut 0' }
 }
 
 # ---------------------------------------------------------------- configurations
