@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e 행렬 실행·판정 완료(2026-11-30, CRASH 0·SKINSTALE 0, MA-5 완료), D5 결정 (a) 거절(2026-11-30), D5 거절 구현·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e 행렬 실행·판정 완료(2026-11-30, CRASH 0·SKINSTALE 0, MA-5 완료), D5 결정 (a) 거절(2026-11-30), MA-5f D5 uncapped 거절 `1a445b5d`·행렬 재실행 완료(2026-11-30, CRASH 0·SKINSTALE 0), MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -62,6 +62,7 @@
 - D1·D2 이후 팔 본도 후보가 되어 구멍이 닫힐 수 있다. 다만 아직 가설이다.
 - MA-5 행렬에서 구멍이 남으면 그 결과를 게시하지 않고 거절할지 MA-6 전에 사용자와 정한다.
 - **결정(2026-11-30): (a) 거절.** uncapped>0인 절단 결과는 게시하지 않고 D3의 무변경 거절로 정리한다. 구현은 MA-6 앞의 별도 단계로 하고, 그 뒤 행렬을 다시 돌려 영향 칸(CesiumMan 03·04·07·08·10)이 거절로 바뀌는지 확인한다.
+- MA-5f 구현(`1a445b5d`): `SkeletalPatchCopy::OnCutResult`에서 기존 loop 실패 처리 뒤, 분류·압축 제출 전에 `LastUncapped>0`을 `RejectCutResult`로 거절한다. 단일·다중·강제 단일·attempt 1에 공통 적용하며 Missing이 동시에 있으면 기존 Missing 재시도/거절이 우선한다. 사유는 `uncapped N`, 기본 on이며 비교용 `-ma-reject-uncapped 0`으로 MA-5e 게시 동작을 유지한다. 거절 자체는 재시도를 예약하지 않는다. 스크립트는 CesiumMan 10에 attempt 1 uncapped 거절을 기대하고 이를 `REJECTED`로 집계한다(Xbot 기대값 유지). PowerShell 문법·합성 MASTAT 36조합 통과; 빌드·GPU 행렬 재실행 완료. 재실행 결과는 아래 결과 절의 MA-5f 재실행을 참조한다.
 
 **D6. 범위 밖.** 접근 B(절개 경계 우선), 접근 C(현재 몸체 통합 절단), 절단 Undo, Applied 이후 rollback, 관절 부근 패치 재설계는 다루지 않는다.
 
@@ -169,3 +170,33 @@ struct MultiRetryState
   - (a) uncapped>0 결과를 게시하지 않고 거절: 이번 행렬에서 CesiumMan 03, 04, 07(3요청), 08(3요청), 10이 거절로 바뀐다(09는 이미 거절). 07/08은 첫 요청이 거절되면 이후 요청의 상태가 달라지므로 그 뒤 결과는 미측정이다. Xbot 칸은 영향 없다.
   - (b) 게시 유지(구멍 허용): 현재 측정 그대로다. 위 칸에서 최대 61 segs의 열린 경계가 남는다(03·04는 평면 캡 전부 없음, 07/08은 소형 부수 루프).
 - 결정(2026-11-30, 사용자): (a) uncapped>0 결과는 게시하지 않고 무변경 거절한다. 작은 부수 구멍(07/08)도 거절 대상이다.
+
+### MA-5f 재실행 (2026-11-30)
+
+환경: `1a445b5d`, Release, 같은 기기·같은 인자, `Run-CutAnywhere.ps1` 1회. 빌드 오류 0(기존 C4756 경고만).
+
+합계: cases=21, PASS 13, FAIL 2, CRASH 0, EXPECTED-REJECT 1, REJECTED 5, SKINSTALE(checked) 0, 게시 후 미검사 0.
+
+표기: `class 결과 uncapped 합계ms`. 연속 칸은 요청 1/2/3 순이다.
+
+| 칸 | Xbot | CesiumMan |
+| --- | --- | --- |
+| 01 | PASS 게시 0 219.7 | PASS 게시 0 84.1 |
+| 02 | PASS 게시 0 111.5 | PASS 게시 0 169.7 |
+| 03 | PASS 게시 0 90.0 | REJECTED 거절 "uncapped 44" 60.0 |
+| 04 | PASS 게시 0 119.4 | REJECTED 거절 "uncapped 61" 37.6 |
+| 05 | PASS 게시 0 115.9 | PASS 게시 0 108.5 |
+| 06 | PASS 게시 0 111.3 | PASS 게시 0 139.2 |
+| 07 | PASS 3게시 0/0/0 102.0/183.9/256.8 | REJECTED 3거절 uncapped 10/13/13, 41.8/81.4/90.4 |
+| 08 | PASS 3게시 0/0/0 160.1/226.0/125.3 | REJECTED 3거절 uncapped 13/13/10, 60.1/53.6/92.5 |
+| 09 | FAIL MAEXC 거절 0 396.4 | PASS(기대 거절) attempt 1 Missing, 10, 174.1(138.6+31.0) |
+| 10 | FAIL MAEXC 거절 0 330.6 | REJECTED attempt 0 Missing → attempt 1 "uncapped 10", 292.4(203.5+79.3) |
+| 11 | - | EXPECTED-REJECT "Incoming not OK" 1.5 |
+
+발견:
+
+- 예상대로 CesiumMan 03·04·07·08·10이 uncapped 거절로 바뀌었고 Xbot 칸 결과는 그대로다(09/10은 기존 MAEXC FAIL, 범위 밖).
+- 07/08: 거절은 무변경(cut=0)이라 요청 2·3은 원본 상태에서 다시 잘린다. 그래서 MA-5e의 2·3번 값(07: 6/14, 08: 13/6)과 다른 10/13/13, 13/13/10이 나왔고 3요청 모두 거절됐다(`MASEQ published=0 rejected=3`). 게시가 없어 이 두 칸은 SKINSTALE 검사 대상이 없다.
+- HUD·MASTAT 사유: `MAHUD reason=uncapped 44`, 재시도 칸은 `uncapped 10 (after retry)`. uncapped 거절은 재시도를 예약하지 않는다.
+- 견고성 메모: 판정은 `cutting.LastUncapped`를 쓴다. 패치 경로는 한 번에 한 cut만 제출하고 다음 제출 전에 결과를 drain하므로 다른 결과 값과 섞이지 않는다(독립 리뷰 확인). 동시 제출을 허용하게 되면 결과별 `Uncapped`를 항상 채워 판정해야 한다.
+- 실행 메모: `powershell -File`로 부르면 `$PSScriptRoot` 기본 경로가 비어 실패했고, `-Exe`·`-WorkDir`를 명시해 실행했다.
