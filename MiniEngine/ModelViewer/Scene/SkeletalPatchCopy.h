@@ -5,6 +5,7 @@
 #include "ReadbackBuffer.h"
 #include "SkeletalBoundaryChecks.h"
 #include "PatchSkinning.h"
+#include "CrossingSnapshot.h"
 #include "CollisionDebugDraw.h"
 #include "../../MeshCutting/Geometry/CutPlane.h"
 
@@ -90,6 +91,16 @@ namespace Viewer
         bool m_ClassifyGpuReady = false;
         // 같은 제출 명령에서 저장한 입력과 출처를 CPU 기준 함수와 비교한다.
         void Validate(const SkeletalPatchResult& result);
+        // -ma-comp-extract 옵션이면 선택된 교차 성분의 State 번호 비트를 만들고 추출 사용 여부를 정한다.
+        void BuildComponentMask(const MeshComponent& source, uint64_t triangles, bool influence);
+        // 추출 결과에서 교차 성분 비트가 모두 포함됐는지 세어 MACOMPX 한 줄을 남긴다.
+        void LogComponentExtract(uint32_t extracted);
+        std::vector<uint32_t> m_CompBits; // State 번호 비트(32개씩 한 word), 사용 중일 때만 채운다
+        CrossingSnapshot::Result m_CompResult; // 옵션 분석 결과이며 MACOMP 진단이 재사용한다
+        bool m_CompOption = false, m_CompEnabled = false, m_CompAnalyzed = false;
+        const char* m_CompReason = ""; // 추출을 쓰지 않은 사유이며 정적 문자열이다
+        uint32_t m_CompBitCount = 0, m_CompAttempt = 0;
+        uint64_t m_CompRequest = 0;
         StructuredBuffer m_CornerDistance, m_CornerCell, m_IslandParent;
         StructuredBuffer m_IslandRootMin, m_IslandPrefix, m_TriangleSideIsland;
         StructuredBuffer m_VoteWeights, m_IslandVote;

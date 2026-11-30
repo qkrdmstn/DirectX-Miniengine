@@ -84,8 +84,9 @@ namespace Viewer
             float Epsilon, HalfWidth, HalfHeight;
             uint32_t Triangles, Draws, DepthOffset, IndexOffset, Mode;
             uint32_t NodeCount, Influence, HasState, BitDraw;
+            uint32_t CompOffset, CompEnabled, CompPad0, CompPad1; // 교차 성분 State 비트의 Mask word 시작과 사용 여부
         };
-        static_assert(sizeof(DrawInput) == 64 && sizeof(Parameters) == 192, "Patch shader layout");
+        static_assert(sizeof(DrawInput) == 64 && sizeof(Parameters) == 208, "Patch shader layout");
         static_assert(sizeof(SkeletalPatchResult) == 4, "Patch counts readback layout");
 
         // GPU AABB의 정렬 가능한 정수 비트를 원래 float 좌표로 복원한다.
@@ -2627,7 +2628,9 @@ namespace Viewer
 
     // 진단 옵션이 켜졌을 때만 교차 성분 snapshot을 계산해 MACOMP 한 줄을 SP6 로그에 남긴다.
     // 계산 시간에는 파일 쓰기를 넣지 않으며 입력이 없거나 예외가 나면 valid=0 줄을 남기고 요청에는 영향을 주지 않는다.
-    static void LogCrossingComponents(const CrossingSnapshot::Input* input, uint64_t request, uint32_t attempt) noexcept
+    // reuse가 있으면 Submit이 이미 계산한 결과를 다시 계산하지 않고 그대로 쓴다.
+    static void LogCrossingComponents(const CrossingSnapshot::Input* input, uint64_t request, uint32_t attempt,
+        const CrossingSnapshot::Result* reuse = nullptr) noexcept
     {
         // 옵션이 꺼졌거나 quiet이면 계산 없이 돌아간다.
         if (!g_MALoopDiagnostics || CutPerf::Quiet()) return;
@@ -2636,7 +2639,8 @@ namespace Viewer
         CrossingSnapshot::Result result;
         try
         {
-            if (input) result = CrossingSnapshot::Analyze(*input);
+            if (reuse) result = *reuse;
+            else if (input) result = CrossingSnapshot::Analyze(*input);
         }
         catch (...)
         {
@@ -3566,6 +3570,10 @@ namespace Viewer
         // 본 선택까지 끝난 시각을 성능 로그에 남긴다.
         CutPerf::Mark("select-done");
 
+        // 교차 성분 추출 로그가 요청을 식별하도록 번호를 Submit 전에 전달한다.
+        m_Job.m_CompRequest = m_Retry.Index;
+        m_Job.m_CompAttempt = m_Retry.Attempt;
+
         // 기본 실행은 단일 P를, 합집합 진단은 P_i 배열과 자식 snapshot을 제출한다.
         const bool submitted = unionCut.Roots.empty()
             ? m_Job.Submit(*mesh, local, selected.PaletteMasks, world, selected.NodeId, diagnostic, influence,
@@ -3591,7 +3599,8 @@ namespace Viewer
             snapshot.Plane = m_Job.m_Plane;
             snapshot.State = &m_Job.m_State;
             if (!influence) snapshot.Masks = &m_Job.m_SelectionMasks;
-            LogCrossingComponents(&snapshot, m_Retry.Index, m_Retry.Attempt);
+            LogCrossingComponents(&snapshot, m_Retry.Index, m_Retry.Attempt,
+                m_Job.m_CompAnalyzed ? &m_Job.m_CompResult : nullptr);
         }
         m_BonePending = boneCut && submitted;
         if (!submitted && diagnostic)
@@ -7607,6 +7616,92 @@ namespace Viewer
         m_SkinSections.clear();
         m_IslandLabels = {};
         m_ClassifyGpuReady = false;
+
+        // 이전 요청의 교차 성분 추출 상태를 비운다. 요청 번호는 제출 전에 호출자가 다시 지정한다.
+        m_CompBits.clear();
+        m_CompResult = CrossingSnapshot::Result();
+        m_CompOption = m_CompEnabled = m_CompAnalyzed = false;
+        m_CompBitCount = 0;
+    }
+
+    // -ma-comp-extract 1이고 MA 선택 요청이면 D3 선택 성분의 State 번호 비트를 CPU로 만들어 추출에 쓸지 정한다.
+    // 분석이 무효이거나 추가 삼각형이 없거나 진단 제출이면 사용하지 않아 기존 추출과 같게 둔다.
+    void SkeletalPatchJob::BuildComponentMask(const MeshComponent& source, uint64_t triangles, bool influence)
+    {
+        // 옵션을 읽고 Influence 제출은 대상에서 제외한다.
+        uint32_t option = 0;
+        CommandLineArgs::GetInteger(L"ma-comp-extract", option);
+        m_CompOption = option != 0 && !influence;
+        m_CompEnabled = false;
+        m_CompAnalyzed = false;
+        m_CompReason = influence ? "influence" : "option-off";
+        if (!m_CompOption)
+            return;
+
+        // 진단 제출도 MACOMP 재사용을 위해 분석은 수행하고 추출 사용만 아래에서 막는다.
+
+        // Submit이 고정한 입력으로 교차 성분을 분석하고 State 번호 비트를 받는다.
+        CrossingSnapshot::Input snapshot;
+        snapshot.Geometry = source.GetGeometry().get();
+        snapshot.Joints = m_IslandJoints.data();
+        snapshot.Frames = &m_IslandFrames;
+        snapshot.SkinSections = &m_SkinSections;
+        snapshot.Plane = m_Plane;
+        snapshot.State = &m_State;
+        snapshot.Masks = &m_SelectionMasks;
+        try
+        {
+            m_CompResult = CrossingSnapshot::Analyze(snapshot, &m_CompBits);
+            m_CompAnalyzed = true;
+        }
+        catch (...)
+        {
+            m_CompResult = CrossingSnapshot::Result();
+            m_CompBits.clear();
+        }
+
+        // 비트 수를 센다. 비트에는 weight 선택 삼각형도 들어 있어 addTris와 다른 것이 정상이다.
+        m_CompBitCount = 0;
+        for (uint32_t word : m_CompBits)
+            for (; word; word &= word - 1)
+                ++m_CompBitCount;
+
+        // 사용하지 않는 사유를 비트를 비우기 전에 기록한다.
+        const char* reason = "";
+        if (m_Diagnostic) reason = "diagnostic";
+        else if (!m_CompResult.Valid || !m_CompResult.OverlapKnown) reason = "invalid-topology";
+        else if (m_CompResult.Invalid > 0) reason = "invalidTris";
+        else if (m_CompResult.AddTris == 0 || m_CompBitCount == 0) reason = "addTris0";
+        else if (m_CompBits.size() != size_t((triangles + 31) / 32)) reason = "size-mismatch";
+        m_CompReason = reason;
+        m_CompEnabled = reason[0] == '\0';
+        if (!m_CompEnabled)
+            m_CompBits.clear();
+    }
+
+    // 추출된 삼각형에 교차 성분 비트가 모두 들어 있는지 세어 MACOMPX 한 줄을 남긴다.
+    void SkeletalPatchJob::LogComponentExtract(uint32_t extracted)
+    {
+        // 옵션이 꺼졌거나 quiet이면 남기지 않는다.
+        if (!m_CompOption || CutPerf::Quiet())
+            return;
+
+        // 추출된 State 번호를 비트열로 모아 켜진 비트 중 빠진 개수를 센다.
+        std::vector<uint32_t> got(m_CompBits.size(), 0u);
+        for (uint32_t triangle : m_Output->Triangles)
+            if ((triangle >> 5) < got.size())
+                got[triangle >> 5] |= 1u << (triangle & 31);
+        uint32_t missing = 0;
+        for (size_t i = 0; i < got.size(); ++i)
+            for (uint32_t word = m_CompBits[i] & ~got[i]; word; word &= word - 1)
+                ++missing;
+
+        // 요청 번호와 함께 한 줄로 기록한다. 사용 시 추출 수는 expected(weightSel + addTris)와 같아야 하고 꺼진 요청은 missing=-1이다.
+        const uint32_t expected = m_CompResult.WeightSelected + m_CompResult.AddTris;
+        PatchLog("MACOMPX request=%llu attempt=%u enabled=%u reason=%s bits=%u weightSel=%u addTris=%u expected=%u extracted=%u missing=%d analyzed=%u\n",
+            static_cast<unsigned long long>(m_CompRequest), m_CompAttempt, m_CompEnabled ? 1u : 0u,
+            m_CompEnabled ? "enabled" : m_CompReason, m_CompBitCount, m_CompResult.WeightSelected,
+            m_CompResult.AddTris, expected, extracted, m_CompEnabled ? int(missing) : -1, m_CompAnalyzed ? 1u : 0u);
     }
 
     // 컴포넌트 제거 상태를 보관하고 추출과 GPU 섬 번호·투표를 같은 제출에 기록한다.
@@ -7893,6 +7988,15 @@ namespace Viewer
             m_IslandGpu = false;
             m_IslandVerify = false;
             Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
+        }
+
+        // 옵션이 켜진 요청은 선택 성분의 State 비트를 팔레트 마스크 뒤에 붙이고 위치와 사용 여부를 cbuffer에 싣는다.
+        BuildComponentMask(source, triangles, influence);
+        if (m_CompEnabled)
+        {
+            c.CompOffset = uint32_t(masks.size());
+            c.CompEnabled = 1;
+            masks.insert(masks.end(), m_CompBits.begin(), m_CompBits.end());
         }
 
         // 삼각형 prefix 뒤에 블록별 합계와 offset을 위한 16바이트 영역을 확보한다.
@@ -8268,6 +8372,9 @@ namespace Viewer
             m_Output->IslandSources.push_back({ m_SkinSections.at(origins[t * 3]), local });
         }
         m_OriginsReadback.Unmap();
+
+        // 교차 성분 추출 옵션이 켜진 요청은 포함 결과를 한 줄로 남긴다.
+        LogComponentExtract(result.PatchTriangles);
         if (m_Diagnostic)
             Validate(result);
         auto& mesh = m_Output->Geometry->Meshes[0];

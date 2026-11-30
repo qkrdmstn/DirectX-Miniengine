@@ -32,6 +32,7 @@ namespace CrossingSnapshot
         bool Valid = false, OverlapKnown = false;
         uint32_t Tris = 0, Available = 0, Crossing = 0, Strict = 0, OnEdge = 0, Touch = 0, Coplanar = 0, Invalid = 0;
         uint32_t Comps = 0, InRect = 0, OverlapPatch = 0, SelectedComps = 0, AddTris = 0, Emitted = 0;
+        uint32_t WeightSelected = 0; // 기존 weight 패치가 고르는 사용 가능한 삼각형 수(성분 비트에도 포함된다)
         double MsSkin = 0, MsSign = 0, MsWeight = 0, MsBfs = 0, MsTotal = 0;
         size_t Bytes = 0;
     };
@@ -56,7 +57,8 @@ namespace CrossingSnapshot
         OwnedInput& output);
 
     // 전체 skin 정점의 부호와 교차 성분을 계산한다. 위상이 무효면 Valid=false로 돌려준다.
-    Result Analyze(const Input& input);
+    // stateBits가 있으면 선택된 성분의 사용 가능한 삼각형을 State 번호 비트(32개씩 한 word)로 내보낸다.
+    Result Analyze(const Input& input, std::vector<uint32_t>* stateBits = nullptr);
 
     // request·attempt와 결과를 MACOMP 한 줄로 만든다.
     std::string FormatLine(uint64_t request, uint32_t attempt, const Result& result);

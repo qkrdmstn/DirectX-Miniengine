@@ -5,10 +5,16 @@ param(
     [string]$Exe = (Join-Path $PSScriptRoot '..\..\MiniEngine\Build\x64\Release\Output\ModelViewer\ModelViewer.exe'),
     [string]$WorkDir = (Join-Path $PSScriptRoot '..\..\MiniEngine\ModelViewer'),
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$OutDir,
-    [ValidateRange(1, 2147483)][int]$TimeoutSec = 300
+    [ValidateRange(1, 2147483)][int]$TimeoutSec = 300,
+    # ModelViewer에 덧붙일 인수이다. -ExtraArgs '-ma-comp-extract','1' 또는 -ExtraArgs "-ma-comp-extract 1"처럼 쓴다.
+    [string[]]$ExtraArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
+# 요소 하나에 공백이 있으면 한 문자열로 준 것으로 보고 공백 기준으로 나눈다.
+if (@($ExtraArgs).Count -eq 1 -and $ExtraArgs[0] -match '\s') {
+    $ExtraArgs = @($ExtraArgs[0].Trim() -split '\s+' | Where-Object { $_ })
+}
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\')
 $patchLog = Join-Path $env:TEMP 'SP6-SkeletalPatchChecks.log'
 $inv = [Globalization.CultureInfo]::InvariantCulture
@@ -122,7 +128,7 @@ function Invoke-Case([hashtable]$Case) {
     $demo = if ($Case.m -eq 'Xbot') { 1 } else { 2 }
     $frames = if ($Case.id -match '-V[1-5]-') { 900 } else { 1200 }
     $argsList = @('-skeletal-break-demo', "$demo", '-skeletal-break-demo-delay', '2', '-cut-perf-quiet', '0', '-ma-loop-diag', '1',
-        '-physics-query-exit', "$frames", '-skeletal-break-demo-cut-time', '0', '-ma-plane-list', $Case.l)
+        '-physics-query-exit', "$frames", '-skeletal-break-demo-cut-time', '0', '-ma-plane-list', $Case.l) + @($ExtraArgs)
     $arguments = ($argsList | ForEach-Object { ConvertTo-NativeArgument $_ }) -join ' '
     $offset = Get-LogOffset
     $p = $null
@@ -206,7 +212,7 @@ $rows = @(foreach ($case in $cases) { $run = Invoke-Case $case; Read-Case $case 
 
 # CSV와 사례·요청별 Markdown에 모든 시도의 loop 상태를 함께 보존한다.
 $rows | Export-Csv -LiteralPath (Join-Path $OutDir 'summary.csv') -NoTypeInformation -Encoding UTF8
-$md = @('| case | request | class | reason | MALOOP (all attempts) |', '|---|---|---|---|---|')
+$md = @("ExtraArgs: $(@($ExtraArgs) -join ' ')", '', '| case | request | class | reason | MALOOP (all attempts) |', '|---|---|---|---|---|')
 foreach ($r in $rows) {
     $cells = @($r.id, $r.request, $r.class, $r.reason, $r.MALOOP) | ForEach-Object { "$_" -replace '\|', '\|' }
     $md += '| ' + ($cells -join ' | ') + ' |'

@@ -24,7 +24,8 @@ namespace
     {
         std::vector<CrossingComponents::TriangleInput> Inputs;
         std::vector<uint32_t> Owner; // skin -> component section, 없으면 UINT32_MAX
-        uint32_t Available = 0;
+        std::vector<uint32_t> StateOfTopo; // 위상 번호 -> State 번호, 대응이 없으면 UINT32_MAX
+        uint32_t Available = 0, StateTriangles = 0; // StateTriangles는 Submit과 같은 State 전체 삼각형 수
     };
 
     // 단조 시계의 현재 시각을 밀리초로 돌려준다.
@@ -83,6 +84,7 @@ namespace
         const size_t skinCount = model.m_SkinCpuSections.size();
         map.Inputs.assign(topo.SectionFirstTriangle.back(), CrossingComponents::TriangleInput());
         map.Owner.assign(skinCount, UINT32_MAX);
+        map.StateOfTopo.assign(topo.SectionFirstTriangle.back(), UINT32_MAX);
         map.Available = 0;
 
         // section과 draw를 Submit과 같은 순서로 훑는다.
@@ -120,13 +122,15 @@ namespace
                         item.State = in.State && first + t < in.State->size() ? (*in.State)[first + t] : 0;
                         item.Available = !(item.State & 0x80000000u);
                         map.Available += item.Available;
+                        map.StateOfTopo[base + t] = first + t;
                     }
                 }
                 first += count;
             }
         }
 
-        // 소유 section이 없는 skin의 삼각형은 판정 대상에서 제외한다.
+        // 훑은 State 전체 삼각형 수를 보관하고, 소유 section이 없는 skin의 삼각형은 판정 대상에서 제외한다.
+        map.StateTriangles = first;
         for (size_t skin = 0; skin < skinCount; ++skin)
         {
             if (map.Owner[skin] != UINT32_MAX)
@@ -289,7 +293,10 @@ namespace
                 return false;
             const uint32_t base = topo.SectionFirstTriangle[skin];
             for (size_t t = 0; t < selected.size(); ++t)
+            {
                 map.Inputs[base + t].WeightSelected = selected[t] && map.Inputs[base + t].Available;
+                r.WeightSelected += map.Inputs[base + t].WeightSelected ? 1u : 0u;
+            }
             weightPeak = std::max(weightPeak, skinVertices.capacity() * sizeof(CrossingComponents::SkinVertex)
                 + triangles.capacity() * sizeof(std::array<uint32_t, 3>) + selected.capacity());
         }
@@ -297,8 +304,14 @@ namespace
     }
 
     // 교차 삼각형을 용접 변 인접으로 묶고 성분별 선택 여부와 추가 삼각형 수를 집계한다.
-    void AggregateComponents(const WeldedEdgeTopology& topo, const StateMap& map, Result& r, size_t& componentBytes)
+    // stateBits가 있으면 선택된 성분의 사용 가능한 삼각형을 State 번호 비트로 함께 기록한다.
+    void AggregateComponents(const WeldedEdgeTopology& topo, const StateMap& map, Result& r, size_t& componentBytes,
+        std::vector<uint32_t>* stateBits)
     {
+        // State 번호 비트열을 0으로 준비한다.
+        if (stateBits)
+            stateBits->assign((size_t(map.StateTriangles) + 31) / 32, 0u);
+
         // 성분을 만들고 성분 저장소의 대략적 용량을 센다.
         uint32_t invalidFromBuilder = 0;
         const auto comps = CrossingComponents::BuildCrossingComponents(topo, map.Inputs, &invalidFromBuilder);
@@ -313,6 +326,18 @@ namespace
             r.SelectedComps += comp.Selected;
             r.AddTris += comp.Selected ? comp.AddTris : 0;
             r.Emitted += comp.EmittedSegments;
+
+            // 선택된 성분의 삼각형을 위상 번호에서 State 번호로 되옮겨 비트를 켠다.
+            if (!stateBits || !comp.Selected)
+                continue;
+            for (uint32_t topoTriangle : comp.Triangles)
+            {
+                if (topoTriangle >= map.StateOfTopo.size() || !map.Inputs[topoTriangle].Available)
+                    continue;
+                const uint32_t at = map.StateOfTopo[topoTriangle];
+                if (at != UINT32_MAX && (at >> 5) < stateBits->size())
+                    (*stateBits)[at >> 5] |= 1u << (at & 31);
+            }
         }
         r.Comps = uint32_t(comps.size());
     }
@@ -358,11 +383,14 @@ bool CaptureFromComponent(const MeshComponent& source, const MeshCutting::CutPla
 }
 
 // 전체 skin 정점의 부호와 교차 성분을 계산하며 위상이나 번호 대응이 무효면 Valid=false이다.
-Result Analyze(const Input& in)
+// stateBits를 주면 선택 성분의 State 번호 비트를 함께 내보내고, 무효이면 비운다.
+Result Analyze(const Input& in, std::vector<uint32_t>* stateBits)
 {
     // 입력과 모델, 위상 표의 일관성을 먼저 확인한다.
     Result r;
     const double start = NowMs();
+    if (stateBits)
+        stateBits->clear();
     if (!in.Geometry || !in.Joints || !in.Frames || !in.SkinSections || !in.Geometry->GetSource())
         return Result();
     const Model& model = *in.Geometry->GetSource();
@@ -401,7 +429,7 @@ Result Analyze(const Input& in)
     // 교차 성분을 만들고 집계한다.
     const double bfsStart = NowMs();
     size_t componentBytes = 0;
-    AggregateComponents(topo, map, r, componentBytes);
+    AggregateComponents(topo, map, r, componentBytes, stateBits);
     r.MsBfs = NowMs() - bfsStart;
 
     // 임시 저장소의 대략적 용량을 합산하고 전체 시간을 닫는다.

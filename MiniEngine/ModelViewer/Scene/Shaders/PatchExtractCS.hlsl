@@ -7,6 +7,7 @@ cbuffer Parameters : register(b0)
     uint Triangles;
     uint Draws, DepthOffset, IndexOffset, Mode;
     uint NodeCount, Influence, HasState, BitDraw;
+    uint CompOffset, CompEnabled, CompPad0, CompPad1; // 교차 성분 State 비트의 Mask 안 word 시작 위치와 사용 여부
 };
 struct DrawInput
 {
@@ -82,6 +83,13 @@ bool SelectedBit(DrawInput s, uint v)
 
     // section word offset에서 정점의 비트 하나를 꺼낸다.
     return ((Bits.Load((s.WordOffset+(v>>5))*4)>>(v&31))&1)!=0;
+}
+// CPU가 만든 교차 성분 비트에서 State 번호 삼각형 t의 비트 하나를 읽는다.
+// CompEnabled일 때만 호출한다. 꺼져 있으면 Mask 뒤쪽에 성분 비트가 없어 범위를 벗어난다.
+bool CompBit(uint t)
+{
+    // Mask 버퍼 뒤쪽에 붙은 word 배열에서 삼각형 번호의 비트를 꺼낸다.
+    return ((Mask[CompOffset+(t>>5)]>>(t&31))&1)!=0;
 }
 // CPU ClipCoplanarSegmentToCutPlaneRectangle과 같은 닫힌 구간 겹침을 검사한다.
 bool Overlaps(float3 a, float3 b)
@@ -279,7 +287,8 @@ void main(uint3 id : SV_DispatchThreadID)
 
         // 제거 상태를 선택 조건에 더하고 정점 선택 비트 세 개를 읽어 prefix와 모든 출력에 반영한다.
         bool available=!HasState || !(State[t]&0x80000000u);
-        bool selected=available && (SelectedBit(s,indices.x)||SelectedBit(s,indices.y)||SelectedBit(s,indices.z));
+        bool weightSelected=SelectedBit(s,indices.x)||SelectedBit(s,indices.y)||SelectedBit(s,indices.z);
+        bool selected=available && (weightSelected || (CompEnabled!=0 && CompBit(t)));
         Scan.Store2(t*8,uint2(selected,0)); return;
     }
 
