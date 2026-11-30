@@ -1,4 +1,4 @@
-// Developer Command Prompt, repository root (all outputs outside the repository):
+﻿// Developer Command Prompt, repository root (all outputs outside the repository):
 // mkdir %TEMP%\CA3a2
 // cl /nologo /EHsc /std:c++14 /utf-8 /W4 /Od /Zi /Fd:%TEMP%\CA3a2\debug.pdb /Fo:%TEMP%\CA3a2\ /Fe:%TEMP%\CA3a2\CrossingComponentsTests.exe MiniEngine\ModelViewer\Scene\tests\CrossingComponentsTests.cpp MiniEngine\ModelViewer\Scene\CrossingComponents.cpp MiniEngine\Model\WeldedEdgeTopology.cpp
 // %TEMP%\CA3a2\CrossingComponentsTests.exe

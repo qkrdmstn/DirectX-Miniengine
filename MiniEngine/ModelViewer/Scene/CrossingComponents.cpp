@@ -1,4 +1,4 @@
-#include "CrossingComponents.h"
+﻿#include "CrossingComponents.h"
 #include <algorithm>
 #include <cmath>
 

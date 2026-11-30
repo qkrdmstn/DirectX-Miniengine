@@ -28,6 +28,7 @@
 #include "Util/CommandLineArg.h"
 
 #include <cmath>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -428,7 +429,132 @@ static void UploadLatticeTopology(Model& model)
         mismatches == 0 ? "PASS" : "FAIL", uint32_t(cpu.VertexCell.size()), vertices, bytes, gpu.CellCount, mismatches);
 }
 
-// .mini를 읽고 로드 시 충돌과 영향 joint 캐시를 만든 뒤 GPU에 업로드한다.
+// 공통 rest 위치의 인접성을 만들고 CPU section과 원본 draw의 번호 대응을 검증한다.
+// 빌더와 메타데이터 채우기를 한 예외 경계에 두며 전부 성공해야 Valid=true로 모델에 게시한다.
+static void BuildModelWeldedTopology(Model& model, const std::vector<uint8_t>& geometry,
+    const std::wstring& name)
+{
+    // 기존 격자의 위치와 인덱스를 재사용하며 빌드와 번호 검증 시간을 함께 잰다.
+    const auto start = std::chrono::steady_clock::now();
+    auto& topology = model.m_WeldedEdgeTopology;
+    const auto& lattice = model.m_LatticeTopology;
+    const char* error = nullptr;
+    uint32_t section = 0;
+    uint64_t vertices = 0, triangles = 0;
+
+    // 지역 사본에 모두 채운 뒤 마지막에 모델로 옮겨 도중 예외 시 반쯤 채워진 인접성이 남지 않게 한다.
+    try
+    {
+        WeldedEdgeTopology built = BuildWeldedEdgeTopology(lattice.RestPositions, lattice.Indices);
+
+        // mesh 번호는 정적 메시도 포함하며 section 번호는 skin 메시만 센다.
+        const uint8_t* meshPtr = model.m_MeshData.get();
+        for (uint32_t meshId = 0; meshId < model.m_NumMeshes; ++meshId)
+        {
+            const auto& mesh = *reinterpret_cast<const Mesh*>(meshPtr);
+            meshPtr += sizeof(Mesh) + (mesh.numDraws - 1) * sizeof(Mesh::Draw);
+            if (!mesh.numJoints) continue;
+            built.SectionSourceMesh.push_back(meshId);
+            if (section >= model.m_SkinCpuSections.size() || section >= lattice.Indices.size())
+            {
+                error = "section count mismatch";
+                ++section;
+                continue;
+            }
+            const auto& cpu = model.m_SkinCpuSections[section];
+            vertices += cpu.size();
+            triangles += cpu.Indices.size() / 3;
+            uint64_t firstIndex = 0;
+
+            // startIndex와 signed baseVertex를 원본 버퍼에 적용해 section의 연속 순서와 대조한다.
+            const uint32_t indexSize = mesh.ibFormat == DXGI_FORMAT_R16_UINT ? 2 : 4;
+            for (uint32_t drawId = 0; drawId < mesh.numDraws; ++drawId)
+            {
+                const auto& draw = mesh.draw[drawId];
+                built.DrawRanges.push_back({ meshId, section, drawId,
+                    uint32_t(firstIndex / 3), draw.primCount / 3 });
+                const bool rangeOk = draw.primCount % 3 == 0 && firstIndex % 3 == 0 &&
+                    firstIndex + draw.primCount <= cpu.Indices.size() &&
+                    (mesh.ibFormat == DXGI_FORMAT_R16_UINT || mesh.ibFormat == DXGI_FORMAT_R32_UINT) &&
+                    (uint64_t(draw.startIndex) + draw.primCount) * indexSize <= mesh.ibSize &&
+                    uint64_t(mesh.ibOffset) + mesh.ibSize <= geometry.size();
+                if (!rangeOk)
+                    error = "draw range mismatch";
+                else
+                {
+                    // 값까지 비교해 draw 합계가 같아도 순서나 baseVertex가 다른 경우를 거절한다.
+                    for (uint32_t i = 0; i < draw.primCount; ++i)
+                    {
+                        uint32_t index = 0;
+                        std::memcpy(&index, geometry.data() + mesh.ibOffset +
+                            (size_t(draw.startIndex) + i) * indexSize, indexSize);
+                        const int64_t vertex = int64_t(index) + int32_t(draw.baseVertex);
+                        if (vertex < 0 || uint64_t(vertex) >= cpu.size() ||
+                            uint64_t(vertex) != cpu.Indices[size_t(firstIndex) + i])
+                            error = "draw index mismatch";
+                    }
+                }
+                firstIndex += draw.primCount;
+            }
+
+            // CPU 인덱스 총수와 빌더 입력도 같아야 후속 State 매핑에 사용할 수 있다.
+            if (firstIndex != cpu.Indices.size() || cpu.Indices != lattice.Indices[section])
+                error = "section index total mismatch";
+            ++section;
+        }
+
+        // 진단 실패는 모델 로드를 중단하지 않고 인접성의 사용 가능 여부만 내린다.
+        if (section != model.m_SkinCpuSections.size() || section != lattice.RestPositions.size() ||
+            built.SectionFirstTriangle.size() != size_t(section) + 1)
+            error = "topology section mismatch";
+        const size_t metadataBytes = built.SectionSourceMesh.capacity() * sizeof(uint32_t) +
+            built.DrawRanges.capacity() * sizeof(WeldedEdgeTopology::DrawRange);
+        built.RetainedBytes += metadataBytes;
+        built.PeakBytesEstimate += 2 * metadataBytes; // metadata 벡터 재할당의 일시 겹침도 포함
+        built.Valid = !error && built.NonFiniteVertices == 0;
+        topology = std::move(built);
+    }
+    catch (const std::exception& exception)
+    {
+        // 어느 단계에서든 예외가 나면 인접성을 비우고 Valid=false로 두어 로드를 계속한다.
+        topology = WeldedEdgeTopology();
+        error = "exception during topology build";
+        Utility::Printf("MAADJ model=%ws exception: %s\n", name.c_str(), exception.what());
+    }
+
+    // 실패 사유를 남긴다.
+    if (error) Utility::Printf("MAADJ model=%ws invalid: %s\n", name.c_str(), error);
+    const double milliseconds = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+
+    // 기존 로드 출력과 SP6 파일에 같은 행을 남기며 파일을 열 수 없어도 디버그 출력은 유지한다.
+    char modelName[MAX_PATH];
+    if (!WideCharToMultiByte(CP_UTF8, 0, name.c_str(), -1, modelName, sizeof(modelName), nullptr, nullptr))
+        strcpy_s(modelName, "<unknown>");
+    char line[1024];
+    snprintf(line, sizeof(line), "MAADJ model=%s sections=%u draws=%zu verts=%llu tris=%llu "
+        "weldVerts=%u boundaryEdges=%u degenerateEdges=%u nonManifoldEdges=%u nonFinite=%llu "
+        "ms_build=%.3f bytes_retained=%zu bytes_peak=%zu valid=%u\n",
+        modelName, section, topology.DrawRanges.size(), vertices, triangles,
+        topology.WeldVerts, topology.BoundaryEdges, topology.DegenerateEdges, topology.NonManifoldEdges,
+        topology.NonFiniteVertices, milliseconds, topology.RetainedBytes, topology.PeakBytesEstimate,
+        topology.Valid ? 1u : 0u);
+    Utility::Print(line);
+
+    // 임시 폴더 길이에 파일명과 NUL이 들어가는지 먼저 확인하고 안 맞으면 파일 기록만 건너뛴다.
+    static const char logName[] = "SP6-SkeletalPatchChecks.log";
+    char path[MAX_PATH];
+    FILE* file = nullptr;
+    const DWORD length = GetTempPathA(MAX_PATH, path);
+    if (length && length + sizeof(logName) <= MAX_PATH && strcat_s(path, logName) == 0 &&
+        fopen_s(&file, path, "a") == 0)
+    {
+        fputs(line, file);
+        fclose(file);
+    }
+}
+
+// .mini를 읽고 로드 시 충돌·영향 joint·rest 인접성을 만든 뒤 GPU에 업로드한다.
 std::shared_ptr<Model> Renderer::LoadModel(const std::wstring& filePath, bool forceRebuild)
 {
     // 입력 모델 이름과 캐시 경로를 정한다.
@@ -613,6 +739,7 @@ std::shared_ptr<Model> Renderer::LoadModel(const std::wstring& filePath, bool fo
 
         // 원본 mesh-local 위치는 유지하고 공통 모델 공간 rest 위치만 격자에 쓴다.
         model->m_LatticeTopology = BuildLatticeTopology(model->m_SkinCpuSections, 64, restTransforms);
+        BuildModelWeldedTopology(*model, geometryBytes, fileName);
         UploadLatticeTopology(*model);
         const auto& lattice = model->m_LatticeTopology;
         Utility::Printf("LatticeTopology: Dim=%ux%ux%u cells=%u edges=%u components=%u\n",

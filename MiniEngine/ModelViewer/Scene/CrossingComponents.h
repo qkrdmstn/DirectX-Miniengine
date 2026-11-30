@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "../../Model/WeldedEdgeTopology.h"
 #include <array>
 #include <cstdint>

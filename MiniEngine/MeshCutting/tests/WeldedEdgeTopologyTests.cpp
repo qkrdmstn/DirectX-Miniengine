@@ -1,4 +1,4 @@
-// VS Developer PowerShell, repository root; Release CPU tests, outputs outside repository:
+﻿// VS Developer PowerShell, repository root; Release CPU tests, outputs outside repository:
 // cl /nologo /utf-8 /std:c++17 /EHsc /O2 /fp:fast /W4 /Fo:$env:TEMP/ /Fe:$env:TEMP/WeldedEdgeTopologyTests.exe
 //    MiniEngine/MeshCutting/tests/WeldedEdgeTopologyTests.cpp MiniEngine/Model/WeldedEdgeTopology.cpp
 #include "../../Model/WeldedEdgeTopology.h"

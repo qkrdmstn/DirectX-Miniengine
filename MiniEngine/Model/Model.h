@@ -17,6 +17,7 @@
 #include "SkeletonPose.h"
 #include "SkinCpuData.h"
 #include "LatticeTopology.h"
+#include "WeldedEdgeTopology.h"
 #include "PosedGeometry.h"
 #include "TransformBounds.h"
 #include "../Core/GpuBuffer.h"
@@ -135,6 +136,7 @@ public:
     std::unique_ptr<uint16_t[]> m_JointIndices;
     std::vector<SkinCpuSection> m_SkinCpuSections; // skin 메시 순서이며 정적 메시에는 정점 복사본이 없다.
     LatticeTopology m_LatticeTopology; // skin bind 공간의 희소 셀 연결 맵
+    WeldedEdgeTopology m_WeldedEdgeTopology; // 모델 소유 rest 인접성과 원본 draw 번호
     GpuLatticeTopology m_GpuLatticeTopology;
     std::unique_ptr<Math::Matrix4[]> m_JointIBMs;
     std::vector<MiniCollision::AggregateGeom> m_MeshCollision;   // m_MeshData 순서의 model-local 충돌(생성되지 않은 메시는 비어 있음)

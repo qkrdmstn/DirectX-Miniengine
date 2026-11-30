@@ -1,4 +1,4 @@
-#include "WeldedEdgeTopology.h"
+﻿#include "WeldedEdgeTopology.h"
 #include <algorithm>
 #include <cstring>
 #include <map>

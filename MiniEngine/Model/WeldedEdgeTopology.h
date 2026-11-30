@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +12,14 @@ struct WeldedEdgeException
 
 struct WeldedEdgeTopology
 {
+    struct DrawRange
+    {
+        uint32_t SourceMesh, SkinSection, DrawId;
+        uint32_t LocalFirstTriangle, TriangleCount; // section 내부 번호; State 번호와는 별개
+    };
+    std::vector<uint32_t> SectionSourceMesh; // skin section -> 원본 Model mesh 번호
+    std::vector<DrawRange> DrawRanges; // 원본 mesh/draw 순서
+    bool Valid = false; // 로더의 draw/section 대조까지 통과해야 사용 가능
     static constexpr uint32_t Boundary = UINT32_MAX;
     static constexpr uint32_t NonManifold = UINT32_MAX - 1;
     std::vector<uint32_t> SectionFirstTriangle; // 마지막 원소는 전체 삼각형 수
