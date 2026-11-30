@@ -22,6 +22,7 @@
 #include "CompiledShaders/PatchBodyClassifyGpuCS.h"
 #include "CompiledShaders/PatchBodyCompactCS.h"
 #include "tests/SkeletalPatchReference.h"
+#include "CrossingSnapshot.h"
 #include <cstdio>
 #include <cstdarg>
 #include <cmath>
@@ -2624,6 +2625,34 @@ namespace Viewer
             ++m_BoundaryFailed;
     }
 
+    // 진단 옵션이 켜졌을 때만 교차 성분 snapshot을 계산해 MACOMP 한 줄을 SP6 로그에 남긴다.
+    // 계산 시간에는 파일 쓰기를 넣지 않으며 입력이 없거나 예외가 나면 valid=0 줄을 남기고 요청에는 영향을 주지 않는다.
+    static void LogCrossingComponents(const CrossingSnapshot::Input* input, uint64_t request, uint32_t attempt) noexcept
+    {
+        // 옵션이 꺼졌거나 quiet이면 계산 없이 돌아간다.
+        if (!g_MALoopDiagnostics || CutPerf::Quiet()) return;
+
+        // 계산을 먼저 끝낸 뒤 로그를 쓴다. 실패는 빈 결과(valid=0)로 대신한다.
+        CrossingSnapshot::Result result;
+        try
+        {
+            if (input) result = CrossingSnapshot::Analyze(*input);
+        }
+        catch (...)
+        {
+            result = CrossingSnapshot::Result();
+        }
+
+        // 출력 예외도 절단 요청으로 전파하지 않는다.
+        try
+        {
+            PatchLog("%s", CrossingSnapshot::FormatLine(request, attempt, result).c_str());
+        }
+        catch (...)
+        {
+        }
+    }
+
     // HUD의 마지막 거절은 보존하고 MA 선택 상태와 사용자 사각형의 남은 P를 고정한다.
     // A 조각의 남은 길이 표와 함께 비동기 패치 추출을 준비한다.
     void SkeletalPatchCopy::RequestBody(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
@@ -3058,6 +3087,23 @@ namespace Viewer
             // P=0은 이미 끊긴 관절만 지나면 기존 incoming 거절 사유로, 아니면 무변경 거절한다.
             if (m_MASelectionUsed && m_SelectionPCount == 0)
             {
+                // 거절하기 전에 같은 현재 pose snapshot으로 교차 성분을 진단한다. Submit 상태는 만들지 않는다.
+                if (g_MALoopDiagnostics && !CutPerf::Quiet())
+                {
+                    try
+                    {
+                        auto diagnosticPlane = plane;
+                        diagnosticPlane.WorldPlane = Transpose(world) * plane.WorldPlane;
+                        diagnosticPlane.WorldToPlane = plane.WorldToPlane * world;
+                        CrossingSnapshot::OwnedInput owned;
+                        const bool captured = CrossingSnapshot::CaptureFromComponent(*mesh, diagnosticPlane, owned);
+                        LogCrossingComponents(captured ? &owned.View : nullptr, m_Retry.Index, m_Retry.Attempt);
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+
                 // 사각형 밖 P=0이라도 legacy leaf가 AlreadyBroken이면 "P=0 pending" 대신 "Incoming not OK"로 보고한다(허용).
                 if (!constrained && physics && physics->IsSimulationEnabled())
                 {
@@ -3533,6 +3579,20 @@ namespace Viewer
             m_BodySides = { 0, 1 };
         }
         CutPerf::Mark("extract-submitted");
+
+        // 진단 옵션이 켜진 때만 Submit이 고정한 snapshot으로 교차 성분을 계산해 남긴다.
+        if (submitted && g_MALoopDiagnostics && !CutPerf::Quiet())
+        {
+            CrossingSnapshot::Input snapshot;
+            snapshot.Geometry = mesh->GetGeometry().get();
+            snapshot.Joints = m_Job.m_IslandJoints.data();
+            snapshot.Frames = &m_Job.m_IslandFrames;
+            snapshot.SkinSections = &m_Job.m_SkinSections;
+            snapshot.Plane = m_Job.m_Plane;
+            snapshot.State = &m_Job.m_State;
+            if (!influence) snapshot.Masks = &m_Job.m_SelectionMasks;
+            LogCrossingComponents(&snapshot, m_Retry.Index, m_Retry.Attempt);
+        }
         m_BonePending = boneCut && submitted;
         if (!submitted && diagnostic)
             throw std::runtime_error("Skeletal patch diagnostic submit rejected");

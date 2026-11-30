@@ -354,6 +354,8 @@
   <ItemGroup>
     <ClCompile Include="Scene\CrossingComponents.cpp" />
     <ClInclude Include="Scene\CrossingComponents.h" />
+    <ClCompile Include="Scene\CrossingSnapshot.cpp" />
+    <ClInclude Include="Scene\CrossingSnapshot.h" />
     <None Include="Scene\tests\CrossingComponentsTests.cpp" />
   </ItemGroup>
 </Project>
