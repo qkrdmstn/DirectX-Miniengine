@@ -750,19 +750,6 @@ namespace Viewer
         return enabled;
     }
 
-    // 길이 비율 재분배 옵션을 실행 중 한 번만 읽는다. 기본값은 0이며 0..2로 자른다.
-    int PatchLengthWeightsMode()
-    {
-        // 옵션은 최초 호출에서 읽고 이후 변하지 않는다.
-        static const int mode = []
-        {
-            uint32_t value = 0;
-            CommandLineArgs::GetInteger(L"patch-length-weights", value);
-            return int(std::min(value, 2u));
-        }();
-        return mode;
-    }
-
     // 잘린 본 P_i별 남은 길이 비율 r_P를 모드와 무관하게 구해 팔레트 joint마다 채운다.
     RemainLengthTable BuildRemainLengthTable(const std::vector<RemainLengthCut>& cuts,
         const std::vector<Math::Vector3>& positions, const std::vector<uint32_t>& jointNodes,

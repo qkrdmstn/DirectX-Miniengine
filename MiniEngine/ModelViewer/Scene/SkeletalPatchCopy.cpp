@@ -2485,7 +2485,7 @@ namespace Viewer
         return result;
     }
 
-    // 평면과 선택 본을 고정하고 비동기 패치 추출을 요청한다.
+    // 평면과 선택 본을 고정하고 A 조각의 남은 길이 표와 비동기 패치 추출을 준비한다.
     void SkeletalPatchCopy::Request(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
         SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics)
     {
@@ -3016,11 +3016,8 @@ namespace Viewer
                 }
             }
 
-            // 비교 데모는 모드 0도 같은 LW 계산으로 비율을 기록하고, 재분배는 기존 옵션을 따른다.
-            uint32_t lengthDemo = 0;
-            CommandLineArgs::GetInteger(L"skeletal-break-demo", lengthDemo);
-            if (!boneCut && (PatchLengthWeightsMode() || lengthDemo || m_PendingDetach.RootNode != UINT32_MAX)
-                && m_RemainLengthTables.size() == m_SkinSnapshots.size())
+            // 일반 절단의 A 조각은 남은 길이 비율로 항상 재분배한다.
+            if (!boneCut && m_RemainLengthTables.size() == m_SkinSnapshots.size())
             {
                 // 절단 시점 pose의 월드 joint 위치를 구한다(snapshot의 JointsAtCut과 같은 pose).
                 size_t firstSkin = 0;
@@ -3067,12 +3064,6 @@ namespace Viewer
                 }
                 auto lengthTable = BuildRemainLengthTable(cuts, positions, jointNodes, groups.NodeGroups);
 
-                // 모드 0·1은 기존대로 잘린 본 P의 비율을 1로 유지한다.
-                if (PatchLengthWeightsMode() != 2)
-                    for (size_t k = 0; k < lengthTable.Ratio.size(); ++k)
-                        if (lengthTable.CutRoot[k] >= 0 && !lengthTable.Descendant[k])
-                            lengthTable.Ratio[k] = 1.0f;
-
                 // 소속 P_i가 있는 joint마다 같은 section 팔레트 범위 안에서 P_i의 NodeId를 찾아 합 0 폴백 인덱스로 정한다(없으면 -1).
                 for (size_t k = 0; k < jointNodes.size(); ++k)
                 {
@@ -3107,8 +3098,8 @@ namespace Viewer
                         length = float(Math::Length(positions[cuts[i].ChildNodeId] - positions[cuts[i].NodeId]));
                         ratio = length > 1e-9f ? float(Math::Length(cuts[i].Intersection - positions[cuts[i].NodeId])) / length : 1.0f;
                     }
-                    PatchLog("LW1 mode=%d P=%u child=%u r_P=%.4f segmentLen=%.4f descendantJoints=%zu\n",
-                        PatchLengthWeightsMode(), cuts[i].NodeId, cuts[i].ChildNodeId, ratio, length, descendants.size());
+                    PatchLog("LW1 P=%u child=%u r_P=%.4f segmentLen=%.4f descendantJoints=%zu\n",
+                        cuts[i].NodeId, cuts[i].ChildNodeId, ratio, length, descendants.size());
 
                     if (!m_MultiPrepare && cuts[i].ChildNodeId != UINT32_MAX)
                     {
@@ -3128,9 +3119,8 @@ namespace Viewer
                 }
                 PatchLog("LW1 table size=%zu descendantMatch=%s\n", table.Ratio.size(), descendantMatch ? "PASS" : "FAIL");
 
-                // 모드 0의 표는 진단에만 사용하고 GPU 재분배 경로로 넘기지 않는다.
-                if (PatchLengthWeightsMode())
-                    m_RemainLengthTables[0] = std::move(lengthTable);
+                // A 조각의 표를 GPU 재분배 경로로 넘긴다.
+                m_RemainLengthTables[0] = std::move(lengthTable);
             }
         }
 
@@ -3801,7 +3791,7 @@ namespace Viewer
             flagged, paired.size(), missed, extra, missed == 0 ? "PASS" : "FAIL");
     }
 
-    // 생성 skin VB를 보관하고(남은 길이 옵션이 켜진 A 조각은 비경계 복사 정점 weight를 재분배한다) 진단 옵션에서 Data 비교와 rim/cap 대응 쌍 생성을 수행한다.
+    // 생성 skin VB를 보관하고 A 조각의 최종 가중치 해시와 요청된 게시 진단을 기록한다.
     void SkeletalPatchCopy::BuildPieceSkin(MeshComponent& piece, const GeometryBuffers& geometry,
         SkeletalPatchBuffers& patch, uint32_t body)
     {
@@ -3866,6 +3856,63 @@ namespace Viewer
                 skin->Sections.push_back({ mesh.vbOffset / 28, count });
                 skin->VertexCount += count;
             }
+
+            // A 조각의 정점별 해시를 합산해 GPU 추출 순서와 무관한 진단을 남긴다.
+            if (body == 0 && m_SkinSnapshots.size() > 1 && !CutPerf::Quiet())
+            {
+                uint64_t weightHash = 0;
+                uint64_t weightSum = 0;
+                for (const auto& section : skin->Sections)
+                {
+                    for (uint32_t v = section.FirstVertex; v < section.FirstVertex + section.VertexCount; ++v)
+                    {
+                        // 주 레코드의 위치와 정점별 해시 초깃값을 준비한다.
+                        const auto* record = skin->Vertices.DiagnosticSkin.data() + size_t(v) * skin->Vertices.Stride;
+                        uint64_t vertexHash = 14695981039346656037ull;
+
+                        // 주 레코드의 정수 가중치를 합산한다.
+                        uint16_t weights[4];
+                        std::memcpy(weights, record + skin->Vertices.Stride - 8, sizeof(weights));
+                        for (uint16_t weight : weights)
+                            weightSum += weight;
+
+                        // 주 레코드의 joint·weight 바이트로 정점별 해시를 계산한다.
+                        for (uint32_t b = skin->Vertices.Stride - 16; b < skin->Vertices.Stride; ++b)
+                            vertexHash = (vertexHash ^ record[b]) * 1099511628211ull;
+
+                        // 확장 정점은 보간에 사용하는 두 끝점의 joint·weight도 포함한다.
+                        if (skin->Vertices.Flags & kSkinExtFlag)
+                        {
+                            uint32_t internal = 0;
+                            std::memcpy(&internal, record + skin->Vertices.Stride - kSkinExtInternal, sizeof(internal));
+                            if (internal)
+                            {
+                                for (uint32_t e = 0; e < 2; ++e)
+                                {
+                                    // 각 끝점 레코드의 joint·weight 바이트를 정점별 해시에 반영한다.
+                                    const auto* endpoint = record + skin->Vertices.Stride - kSkinExtEndpoint0 + e * kSkinEndpointSize;
+                                    for (uint32_t b = 0; b < 16; ++b)
+                                        vertexHash = (vertexHash ^ endpoint[kSkinEndpointJoints + b]) * 1099511628211ull;
+
+                                    // 각 끝점 레코드의 정수 가중치를 합산한다.
+                                    std::memcpy(weights, endpoint + kSkinEndpointWeights, sizeof(weights));
+                                    for (uint16_t weight : weights)
+                                        weightSum += weight;
+                                }
+                            }
+                        }
+
+                        // 부호 없는 64비트 순환 합으로 정점 순서를 제거한다.
+                        weightHash += vertexHash;
+                    }
+                }
+
+                // 재분배 수와 순서 독립 해시, 정규화한 가중치 합을 로그로 출력한다.
+                PatchLog("LW2 reweighted=%u weightHash=%016llx weightSum=%.6f\n",
+                    skin->Vertices.LengthCounters[0] + skin->Vertices.LengthCounters[8],
+                    static_cast<unsigned long long>(weightHash), double(weightSum) / 65535.0);
+            }
+
             piece.PatchSkin = skin;
         }
 
@@ -6537,7 +6584,7 @@ namespace Viewer
         m_ClassifyGpuReady = false;
     }
 
-    // 컴포넌트 제거 상태를 반영해 추출과 GPU 섬 번호·투표를 같은 제출에 기록한다.
+    // 컴포넌트 제거 상태를 보관하고 추출과 GPU 섬 번호·투표를 같은 제출에 기록한다.
     bool SkeletalPatchJob::Submit(const MeshComponent& source, const MeshCutting::CutPlaneData& plane,
         const std::vector<std::vector<uint32_t>>& mask, const Math::Matrix4& world,
         uint32_t node, bool diagnostic, bool influence, const std::vector<NodeId>& parents, uint32_t child,
@@ -6666,8 +6713,7 @@ namespace Viewer
         const auto* triangleMask = source.GetTriangleMask();
         c.HasState = triangleMask != nullptr;
         m_State = triangleMask ? triangleMask->Pending : std::vector<uint32_t>{};
-        if (PatchLengthWeightsMode())
-            m_Output->PreviousState = m_State;
+        m_Output->PreviousState = m_State;
         c.Triangles = uint32_t(triangles);
         c.Draws = uint32_t(draws.size());
         c.DepthOffset = vertices * 28;

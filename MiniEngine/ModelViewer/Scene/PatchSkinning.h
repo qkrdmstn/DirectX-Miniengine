@@ -110,9 +110,6 @@ namespace Viewer
     // -patch-anim-follow 옵션(기본 1)을 최초 호출에서 한 번만 읽어 반환한다.
     bool PatchAnimFollowEnabled();
 
-    // -patch-length-weights 옵션을 최초 호출에서 한 번만 읽어 반환한다(0 끔, 1 자손만, 2 자손+P 비율).
-    int PatchLengthWeightsMode();
-
     // 잘린 본 P_i의 선택 선분 snapshot이다(NodeId는 유효 부모, 교점과 joint 위치는 월드 공간).
     struct RemainLengthCut
     {

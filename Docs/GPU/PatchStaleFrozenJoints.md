@@ -1,4 +1,4 @@
-상태: 진행 중 — ST-1~ST-4 구현·검증 완료 (ST-1 89e1ff81, ST-2 007c9306, ST-3 2411cd56, ST-4 3575718b); 사용자 육안 확인 완료(완료 조건 6, 2026-11-27); 미완료: 전체 모델·본 단일 절단 회귀(완료 조건 5)
+상태: 진행 중 — ST-1~ST-4 구현·검증 완료 (ST-1 89e1ff81, ST-2 007c9306, ST-3 2411cd56, ST-4 3575718b); 사용자 육안 확인 완료(완료 조건 6, 2026-11-27); 미완료: 전체 모델·본 단일 절단 회귀(완료 조건 5); WO-2 (미커밋): 남은 길이 가중치 상시 적용·선택 옵션 제거
 
 # 연속 절단 뒤 기존 패치의 고정 joint 갱신
 
@@ -38,7 +38,7 @@ D3. 고정 값 (기존 패치 기준으로 다시 계산한다. 새 A 패치 값
 - `D(t) = G_attach(t) · inverse(AttachAtCut)`. 여기서 `G_attach`와 `AttachAtCut`은 기존 패치의 것이다.
 - `JointsAtCut[k] = inverse(D(t_s)) · J_s[k]`.
 - AF가 켜진 패치면 `AnimOffset[k] = inverse(C(t_s) · A_k(t_s)) · J_s[k]`. 이 식은 신규 고정 slot에만 적용하고, 기존 `AnimFollow` 자격과 offset은 보존한다. `FillAnimFollow`는 다시 부르지 않는다.
-- `LengthBlendRatio[k]` 갱신 규칙은 WO-1에서 제거했다([PatchLengthWeightsOnly.md](PatchLengthWeightsOnly.md)).
+- 팔레트 길이 혼합 갱신은 WO-1에서 제거했다. WO-2의 남은 길이 가중치 재분배는 일반 절단의 새 A skin 생성 때 항상 적용하며, 이력 적용은 기존대로 snapshot만 바꾼다([PatchLengthWeightsOnly.md](PatchLengthWeightsOnly.md)).
 - t_s와 게시 사이(약 6프레임)에 생기는 전환 점프는 허용한다. 새 A 패치도 같은 t_s 값으로 시작하므로 두 패치는 서로 맞는다.
 
 D4. 갱신은 활성 publication의 snapshot 배열만 바꾼다. 다음 `MeshComponent::Update`가 그 snapshot으로 팔레트를 만들어 반영한다. geometry·skin VB는 다시 만들지 않는다.

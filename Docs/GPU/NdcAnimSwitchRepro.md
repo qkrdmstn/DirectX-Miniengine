@@ -1,4 +1,4 @@
-상태: 완료 — 기준 `049c3579` 위 녹화용 재현 구현; 기준 `1ec89f9f` 위 CesiumMan 사선 절단 옵션·열린 GPU 패치 원인 조사 완료(미커밋, 2026-11-25); 45도 캡 문제는 미해결; 개선 방안 2 비교 씬 추가(기준 `5672bb44`, 미커밋, 2026-11-25)
+상태: 완료 — 기준 `049c3579` 위 녹화용 재현 구현; 기준 `1ec89f9f` 위 CesiumMan 사선 절단 옵션·열린 GPU 패치 원인 조사 완료(미커밋, 2026-11-25); 45도 캡 문제는 미해결; 개선 방안 2 비교 씬 추가(기준 `5672bb44`, 미커밋, 2026-11-25); WO-2 (미커밋): 남은 길이 가중치 상시 적용·선택 옵션 제거
 
 # NDC 로컬 패치의 애니메이션 전환 문제 재현
 
@@ -139,20 +139,23 @@ Skeletal demo switch frame=190 clip=idle
 두 실행 모두 DXGI 출력 장치 불일치 #80과 D3D12 경고 #974/#1008이 있었다.
 이번 검증은 실행 로그 기준이며 녹화 영상의 육안 비교는 포함하지 않았다.
 
-## 개선 방안 2 비교 씬
+## 개선 방안 2 재현 씬
 
 CesiumMan 걷기에서 오른쪽 허벅지 `leg_joint_R_1` → `leg_joint_R_2`의 부모 관절로부터 35% 지점을 자른다.
 `-skeletal-break-demo-bone-fraction <0..1>`은 이 선분을 따라 평면 중심을 옮긴다(기본 0.5). `-skeletal-break-demo`와 명시한 `-skeletal-break-demo-bone`이 필요하며, 범위 밖·비유한 값·숫자 뒤 문자는 거절한다. tilt는 옮긴 중심을 유지한다.
-`BuildSkeletalBonePlane`이 위치를 정하고, LW의 `BuildRemainLengthTable` 경로가 실제 절단 pose에서 구한 `r_P`를 기록한다. 모드 0의 표는 로그에만 사용한다.
+`BuildSkeletalBonePlane`이 위치를 정하고, LW의 `BuildRemainLengthTable` 경로가 실제 절단 pose에서 구한 `r_P`를 기록한다. WO-2에서는 자손 0·P×r_P 재분배가 항상 적용된다.
 
-작업 디렉터리는 `MiniEngine/ModelViewer`이다. 아래 두 명령은 `-patch-length-weights` 값만 다르다.
-개선 방안 1은 완전 애니메이션 추종과 원본 가중치(0), 개선 방안 2는 자손 가중치 0 및 P×r_P 재분배(2)이다. CesiumMan의 기본 클립 0을 계속 재생하며 클립 전환은 없다.
+작업 디렉터리는 `MiniEngine/ModelViewer`이다. 비교용 가중치 선택 옵션은 제거했다. CesiumMan의 기본 클립 0을 계속 재생하며 클립 전환은 없다.
 
 ```text
-../Build/x64/Release/Output/ModelViewer/ModelViewer.exe -debug 1 -skeletal-break-demo 2 -skeletal-break-demo-bone leg_joint_R_1 -skeletal-break-demo-bone-fraction 0.35 -skeletal-break-demo-tilt 0 -skeletal-break-demo-cut-time 0.5 -skeletal-break-demo-delay 2 -patch-anim-follow 1 -patch-length-weights 0
-../Build/x64/Release/Output/ModelViewer/ModelViewer.exe -debug 1 -skeletal-break-demo 2 -skeletal-break-demo-bone leg_joint_R_1 -skeletal-break-demo-bone-fraction 0.35 -skeletal-break-demo-tilt 0 -skeletal-break-demo-cut-time 0.5 -skeletal-break-demo-delay 2 -patch-anim-follow 1 -patch-length-weights 2
+../Build/x64/Release/Output/ModelViewer/ModelViewer.exe -debug 1 -skeletal-break-demo 2 -skeletal-break-demo-bone leg_joint_R_1 -skeletal-break-demo-bone-fraction 0.35 -skeletal-break-demo-tilt 0 -skeletal-break-demo-cut-time 0.5 -skeletal-break-demo-delay 2 -patch-anim-follow 1
 ```
 
+WO-2에서는 위 장면과 CesiumMan 다중 절단을 순서 독립 LW2로 검증했다. 기존 방식 2의 반복 결과와 옵션 제거 뒤 결과가 일치한다. 수치·Release 및 회귀 결과는 [WO-2 검증 기록](PatchLengthWeightsOnly.md)을 따른다.
+
+### 이전 비교 녹화 이력 (2026-11-25, WO-2 이전)
+
+이하 모드 0/2 비교는 당시 결과이며 현재 재현 명령은 위 단일 명령이다.
 카메라는 절단 시 이동하지 않는다. 두 녹화는 같은 측면 구도로 맞춘다. 검증 캡처는 기존 `ReviewCameraSide.cs`를 재사용해 시작 지연 중 `eye=(9.5,-1,3)`, `at=(12.5,-0.5,0)`을 한 번 설정했다. 이 메모리 override는 촬영 도구이며 제품 옵션은 아니다.
 캡처에는 두 명령에 동일하게 `-capture <경로>/review -capture-count 7 -capture-step 20`을 더했다. 경로만 각 실행 폴더로 구분한다. Applied 기준 상대 프레임으로 비교해야 하며 wall clock이나 절대 프레임은 시작 로딩에 따라 달라진다.
 

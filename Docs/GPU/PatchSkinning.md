@@ -1,4 +1,4 @@
-상태: 완료 — PS-0 `42b3c9ab`, PS-1 `0bdb795c`, PS-2a `62e60db3`, PS-2b `cbe54cda`, PS-3 `cfffd37f`, PS-4a `cfd3e682`, PS-4b `84e95a1d`, PS-4c `2c2b2d71`, PS-5 `21be6675`, PS-6 `f00a1993`, 비용 측정 커밋; SP7e2 PASS, Debug/Release 회귀 6종 PASS (2026-11-13). 기준 master `f2b4d2ec`
+상태: 완료 — PS-0 `42b3c9ab`, PS-1 `0bdb795c`, PS-2a `62e60db3`, PS-2b `cbe54cda`, PS-3 `cfffd37f`, PS-4a `cfd3e682`, PS-4b `84e95a1d`, PS-4c `2c2b2d71`, PS-5 `21be6675`, PS-6 `f00a1993`, 비용 측정 커밋; SP7e2 PASS, Debug/Release 회귀 6종 PASS (2026-11-13). 기준 master `f2b4d2ec`; WO-2 (미커밋): 남은 길이 가중치 상시 적용·선택 옵션 제거
 
 # 스켈레탈 패치 조각 스키닝 (NDC25 "프로시저럴 메시 스키닝")
 
@@ -129,7 +129,7 @@ PS-6 후속: 재절단 node 쪽은 [PatchRecutSkinning.md](PatchRecutSkinning.md
 
 `-patch-anim-follow 1`(기본)에서는 A 조각의 고정 팔레트가 절단 시점 값에 묶이지 않고 애니메이션 포즈를 따르며, rim·cap은 원본 변의 끝점 레코드(ExtInternal 2·3)로 스키닝한다. 옵션 0은 이 문서의 고정 방식이다. 자세한 내용은 [PatchAnimFollow.md](PatchAnimFollow.md).
 
-옵션 `-patch-length-weights 1|2`로 A 조각 가중치를 남은 본 길이 비율로 재분배할 수 있다(기본 0). 자세한 내용은 [PatchLengthWeights.md](PatchLengthWeights.md).
+일반 절단의 A 조각 가중치는 남은 본 길이 비율로 항상 재분배한다(자손 0·P×r_P). WO-2에서 비교용 선택 옵션을 제거했으며 AF 0에서도 재분배는 적용한다. B·D5·influence·offset-copy의 적용 범위는 유지한다. 자세한 내용은 [PatchLengthWeights.md](PatchLengthWeights.md).
 
 ## 범위 밖
 

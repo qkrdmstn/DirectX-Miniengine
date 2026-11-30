@@ -274,7 +274,7 @@ void StoreEndpoint(uint output, uint vertex, bool cap, float3 capNormal)
     uint4 joints = uint4(skin.x & 65535, skin.x >> 16, skin.y & 65535, skin.y >> 16) + draw.StartJoint;
     uint4 weights16 = uint4(skin.z & 65535, skin.z >> 16, skin.w & 65535, skin.w >> 16);
 
-    // 옵션 0은 master처럼 원본 비트를 직접 복사하고 같은 cofactor 연산으로 cap 방향을 기록한다.
+    // 길이 표가 없는 경로(B 조각, D5)는 원본 비트를 직접 복사하고 같은 cofactor 연산으로 cap 방향을 기록한다.
     if (!LengthEntries)
     {
         Result.Store4(output, Source.Load4(address));

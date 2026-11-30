@@ -1,4 +1,4 @@
-상태: 진행 중 (2026-11-24) — LW-1 `5f671db6`, LW-2a `e32531a0`, LW-2b `5e151b57`, LW-2c `92bc9836`, LW-3 `5ab16b97`, LW-4(이번 커밋: 재절단 승계 확인·캡처 0/1/2·문서 동기화). 기본값 0 유지. 미검증 경로: 합 0 폴백·비가역·끝점 경계 유지는 CesiumMan에서 발동하지 않았고 탄젠트는 CesiumMan에 없어 실행하지 않음. 기준 master `0380b802`; `84a41849` cap 법선 설계와 수동 병합(2026-11-25, 미커밋)
+상태: 완료 — WO-2 (2026-11-30, 기준 `1c19b38b`): 기존 모드 2 상시 적용, 선택 옵션 제거. 미검증 경로: 합 0 폴백·비가역·끝점 경계는 CesiumMan에서 발동하지 않았고 탄젠트는 CesiumMan에 없어 실행하지 않음.
 
 # 몸통 쪽 패치 가중치를 남은 본 길이 비율로 재분배
 
@@ -6,7 +6,7 @@
 
 몸통에 남는 A 조각의 스키닝 가중치를, 절단 뒤 몸쪽에 남은 본 길이 비율로 다시 나눈다. 목적은 절단 뒤 애니메이션을 더 그럴듯하게 보이게 하는 것이다.
 
-- 현재(`PatchSkinning.md`, `PatchAnimFollow.md`): A 조각의 가중치는 원본 그대로다. P와 자손 joint는 팔레트만 바뀐다. 옵션 `-patch-anim-follow 1`(기본)에서는 애니메이션 포즈를 따르고, 0에서는 절단 시점 값으로 굳는다.
+- 현재: 일반 절단의 A 조각은 자손 0·P×r_P 재분배를 항상 적용한다. 옵션 `-patch-anim-follow 1`(기본)에서는 애니메이션 포즈를 따르고, 0에서는 재분배된 skin을 절단 시점 팔레트로 그린다.
 - 문제: 그루터기 정점에는 잘려 나간 자손 본(예: 아래팔·손)의 가중치가 남아 있다. 이 가중치가 자손 애니메이션을 따라 그루터기를 끌고 다닌다.
 - 사용자 제안: 본 1이 잘려 몸쪽에 30%만 남으면 본 1의 가중치에 0.3을 곱한다. 남는 1 − w₁·0.3은 나머지 본이 원래 비율(예: 본 2:본 3 = 5:5)대로 나눠 가진다.
 
@@ -17,7 +17,7 @@
 D1. 본별 남은 길이 비율 r_k
 - A 조각(body 0)의 각 팔레트 joint k에 r_k를 정한다.
   - 잘린 본 P_i의 자손: r = 0. 자손 집합은 `BuildCutBodyGroups`의 `FrozenPalettes[0]`에서 P_i 자신을 뺀 것과 같게 한다.
-  - P_i 자신: 모드 1에서는 r = 1, 모드 2에서는 r = r_P.
+  - P_i 자신: r = r_P.
   - 나머지: r = 1.
 - r_P = |I − parent| / |child − parent|이고 [0, 1]로 자른다.
   - I는 선택 결과의 평면 교점 `Intersection`이다. parent는 선택 결과의 `NodeId`(비영향 조상을 건너뛴 유효 부모), child는 `ChildNodeId`의 joint 위치다.
@@ -27,14 +27,12 @@ D1. 본별 남은 길이 비율 r_k
 - `Kind::Leaf`처럼 선분이 없으면 r_P = 1이다. 이 경우 잎 본에는 자손이 없어 결과가 바뀌지 않는다.
 - 다중 본 절단(`BuildCutBodyGroups`)에서는 P_i마다 따로 적용한다. 사슬 위에서 자손인 P는 r = 0이다.
 - 섹션마다 중복된 같은 NodeId의 팔레트 항목에는 모두 같은 r을 준다.
-- 이유: 자손 0은 끌림의 직접 원인을 없앤다. r_P를 곱하면 남은 토막이 고무처럼 휠 수 있어, 어느 쪽이 나은지는 캡처로 비교한다.
+- 이유: 자손 0은 끌림의 직접 원인을 없앤다. r_P는 남은 토막 길이를 가중치에 반영한다.
 
-D2. 옵션 `-patch-length-weights 0|1|2`, 기본 0
-- 0: 지금 동작(가중치 원본).
-- 1: 자손만 0.
-- 2: 자손 0, P × r_P.
-- 옵션 함수 하나를 `PatchAnimFollowEnabled`와 같은 방식(최초 한 번 읽기)으로 `PatchSkinning.cpp`에 둔다.
-- 기본값 변경은 캡처 비교 뒤 별도로 결정한다.
+D2. 자손 0, P × r_P를 항상 적용
+- WO-2에서 비교용 선택 옵션과 모드 함수를 제거했다.
+- `Request`는 일반 절단의 A 길이 표를 항상 보관하고 `SkeletalPatchJob::Submit`은 `PreviousState`를 항상 복사한다.
+- D5 bone-cut, influence, offset-copy 경로의 적용 범위는 넓히지 않는다.
 
 D3. 재분배 식
 - 원래 가중치 w에 대해 w'_k = w_k · r_k / Σ_j(w_j · r_j)로 계산한다. 그래서 r이 1인 본들 사이의 원래 비율은 유지된다.
@@ -43,7 +41,7 @@ D3. 재분배 식
 - Σ(w·r) < 1e-3인 정점(자손에만 가중치가 있던 정점 포함)은 해당 P_i에 1로 붙인다. 작은 합을 재정규화하면 가중치가 크게 뒤바뀌기 때문이다.
   - 다중 절단이면 그 정점의 최대 가중치 joint가 속한 P_i에 붙인다. 이를 위해 joint → P_i 표를 함께 넘긴다.
   - P_i의 팔레트 인덱스는 정점이 속한 draw의 구간(StartJoint부터 joint 수만큼)에서 NodeId로 찾는다. 구간에 없으면 원래 레코드를 유지하고 수를 센다.
-- 정점이 P와 자손에만 가중치를 가졌다면 모드 2에서도 결과는 P = 1이다. 즉 r_P는 다른 본이 섞인 정점에만 영향을 준다.
+- 정점이 P와 자손에만 가중치를 가졌다면 결과는 P = 1이다. 즉 r_P는 다른 본이 섞인 정점에만 영향을 준다.
 
 D4. 경계 정점은 원래 가중치 유지
 - 원본 메시에 남는 삼각형과 공유되는 패치 정점은 가중치와 bind를 바꾸지 않는다.
@@ -55,7 +53,7 @@ D4. 경계 정점은 원래 가중치 유지
   - 어느 쪽이든 SP7e2의 경계 짝 수와 비교해 누락이 0인지 확인한다.
 - 알려진 한계: 경계와 그 안쪽 사이에서 가중치가 끊기므로 경계 가까이에 주름이 보일 수 있다. 감쇠 띠는 이 문서 범위 밖이다.
 - 알려진 한계: 이전 절단으로 만든 패치 조각과 맞닿은 이음매는 경계로 보지 않는다. 다중·재절단 순서에서는 새 조각만 재분배되고 먼저 만든 조각은 원래 가중치를 유지해 이음매가 벌어질 수 있다.
-- 구현 메모(LW-2a): 경계 플래그는 CPU에서 계산하며, 옵션이 0이 아니면 절단마다 원본 VB/IB를 한 번 readback한다.
+- 구현 메모(LW-2a): 경계 플래그는 CPU에서 계산하며, 길이 표가 있는 A 조각은 원본 VB/IB를 한 번 readback한다.
 
 D5. bind 재계산으로 게시 순간 튐 없음
 - 복사 정점의 bind는 원본 VB의 bind이다. 이를 새 가중치에 맞게 바꾼다.
@@ -63,13 +61,13 @@ D5. bind 재계산으로 게시 순간 튐 없음
   - 법선: `n' = normalize(inv3x3(Σ w'·Nrm_k) · (Σ w·Nrm_k) · n)`. `PreparePoseCS`는 Σw·NrmMatrix를 쓰므로 M'의 역전치가 아니라 이 식을 쓴다. 탄젠트 xyz도 같은 식이고 w는 유지한다. 결과는 기존 형식으로 다시 압축한다.
   - node 행렬 N은 skin 뒤에 한 번 곱하는 공통 인자라 식에서 상쇄된다. K 슬롯은 복사 정점에 쓰이지 않는다.
 - `PatchSkinBuildCS`에 `JointsAtCut`이 이미 바인딩되어 있다. 추가 입력은 조각별 r 배열(또는 joint별 새 가중치 계산에 필요한 표)뿐이다.
-- 옵션 1의 t_cut 팔레트는 `JointsAtCut`과 같다(AF-2a 완료 조건). 그래서 두 옵션 모두 같은 식을 쓴다.
+- AF의 t_cut 팔레트는 `JointsAtCut`과 같다(AF-2a 완료 조건). AF 0/1 모두 같은 재분배 식을 쓴다.
 - M'가 비가역(행렬식 ≈ 0)이면 그 정점은 원래 가중치와 bind로 되돌리고 수를 보고한다.
 
 D6. rim·cap 끝점 레코드도 같은 규칙
 - ExtInternal 1/2/3 정점의 두 끝점 레코드에서 각각 가중치를 재분배하고 끝점 bind를 다시 계산한다.
   - 끝점의 t_cut 위치는 `Data`에 없다. 그래서 Source bind를 `JointsAtCut`으로 스키닝해 구한다.
-- master `84a41849`의 cap 법선 설계를 유지한다. `CutTimeNormal`은 원본 표면 법선을 스키닝하지 않고 K cap 법선에 절단 시점 혼합 `NrmMatrix`의 cofactor 역변환을 적용해 끝점 탄젠트 칸에 저장한다. 옵션 0은 master와 같은 원본 비트 복사·행렬 연산·압축을 유지한다. 옵션 1·2는 재분배 후 실제 저장할 joints/정수 weights로 행렬을 만들며, 경계·폴백은 유지된 레코드를 쓴다. 저장 방향 비트는 달라질 수 있으므로 LW3 진단은 각각의 레코드를 절단 시점 팔레트로 스키닝해 방향 성분 차 ≤ 3e-3인지 검사하고 비트 차는 참고값으로 기록한다.
+- master `84a41849`의 cap 법선 설계를 유지한다. `CutTimeNormal`은 K cap 법선에 절단 시점 혼합 `NrmMatrix`의 cofactor 역변환을 적용해 끝점 탄젠트 칸에 저장한다. 재분배 후 실제 저장할 joints/정수 weights로 행렬을 만들며, 경계·폴백은 유지된 레코드를 쓴다. 길이 표가 없는 B·D5의 `WriteEndpoint` 경로도 유지한다. LW3 진단은 절단 시점 팔레트로 스키닝한 방향 성분 차 ≤ 3e-3인지 검사한다.
 - 한 끝점이 경계 정점이면 그 끝점은 D4에 따라 원래 레코드를 유지한다.
 
 D7. 범위
@@ -83,9 +81,6 @@ D7. 범위
 ## 인터페이스 골격
 
 ```cpp
-// 옵션 -patch-length-weights 값을 한 번 읽어 돌려준다(0 끔, 1 자손만, 2 자손+P 비율).
-int PatchLengthWeightsMode();
-
 // A 조각 팔레트 joint별 남은 길이 비율과 joint가 속한 P_i 번호(없으면 -1).
 // 크기는 JointsAtCut.size()와 같고, 섹션 중복 항목도 같은 값을 갖는다.
 struct RemainLengthTable
@@ -98,7 +93,11 @@ RemainLengthTable BuildRemainLengthTable(/* 선택된 P 목록, 교점, 월드 j
 
 - 표는 `PatchSkinSnapshot`에 넣지 않는다. `m_SkinSnapshots`와 같은 수명의 `SkeletalPatchCopy` 멤버에 body별로 두고, `BuildPieceSkin`(호출 지점 세 곳)이 조회해 GPU 버퍼로 넘긴다. 재절단은 결과 VB만 승계하면 되기 때문이다.
 
-## 단계
+## WO-2 검증 (2026-11-30, 미커밋)
+
+`BuildPieceSkin`의 LW2는 정점별 joint·weight 바이트의 FNV-1a 64비트를 순환 합산한다. 주 레코드와 활성 끝점의 저장 가중치 총합도 1e-6로 반올림해 출력한다. GPU atomic append의 정점 순서가 달라도 비교할 수 있다. 단일·다중 장면의 Phase A 반복과 Phase B 무옵션 비교 결과는 [PatchLengthWeightsOnly.md](PatchLengthWeightsOnly.md)의 WO-2 검증 기록을 따른다.
+
+## 구현 이력 — WO-2 이전 단계와 당시 완료 조건
 
 | 단계 | 내용 | 완료 조건 |
 | --- | --- | --- |
@@ -113,7 +112,7 @@ RemainLengthTable BuildRemainLengthTable(/* 선택된 P 목록, 교점, 월드 j
 - 회귀 6종: `-skeletal-patch-offset-copy 1 -skeletal-patch-checks 1`(SP6), `-skeletal-patch-break-checks 1`(SP7·SP7e2), `-skeletal-break-checks 1`(BC-12a), `-skeletal-break-xbot 1`(BC-12b), `-attached-recut-checks 1`(AR4), `-rig-bone-cut-checks 1`. LW-2b부터는 옵션 0과 2에서 모두 돌린다. `-rig-bone-cut-checks 1`은 옵션 2에서도 결과가 같아야 한다(D7).
 - 캡처: `-skeletal-break-demo 2 -capture-count 3 -capture-step 60`에 옵션 값만 바꾼다.
 
-## 완료 조건
+## 당시 완료 조건 (이력)
 
 1. 옵션 0의 렌더·진단 결과가 지금과 같다(회귀 6종 PASS).
 2. 옵션 1·2에서 게시 순간 A 조각 위치가 바뀌지 않는다(복사 정점·끝점, CPU 재계산 대비 ≤ 1e-4 mm).
@@ -128,7 +127,7 @@ RemainLengthTable BuildRemainLengthTable(/* 선택된 P 목록, 교점, 월드 j
 - 다중 자식 본: r_P는 선택된 선분 하나로만 계산한다. 자손 0은 Frozen 집합을 따르므로 지금 팔레트 고정 범위와 같다. 분기 본 P에서 r_P가 다른 가지 방향 길이를 반영하지 못하는 점은 모드 2 캡처에서 확인한다.
 - 자손에 가중치가 큰 정점이 많으면 P = 1 폴백이 많아져 그루터기 끝이 강체처럼 보인다. 의도한 동작이다.
 
-## master 병합 검증 (2026-11-25, 미커밋)
+## master 병합 검증 이력 (2026-11-25, 미커밋)
 
 - `84a41849`의 `CutTimeNormal` cofactor 경로와 `PreparePoseCS::SkinDirection`을 보존하고 LW 끝점 재분배를 결합했다. `PreparePoseCS` 파일은 변경하지 않았다.
 - Release x64: `ModelViewer.slnx /m /p:Configuration=Release /p:Platform=Windows` 성공. 전체 빌드 146.46초, 마지막 셰이더 반영 증분 빌드 11.66초(오류 0, 기존 C4456 경고 1). 실행 파일 잠금은 없었다.

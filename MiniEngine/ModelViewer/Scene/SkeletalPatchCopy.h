@@ -306,8 +306,8 @@ namespace Viewer
             const DetachRecord& record, uint64_t request, const std::vector<ComponentId>* targets = nullptr);
         std::vector<PatchSkinSnapshot> m_SkinSnapshots;
         std::vector<CollisionDebugDraw::WorldLine> m_TopologyViz; // -topology-island-viz가 만든 색 선분 snapshot이다.
-        std::vector<RemainLengthTable> m_RemainLengthTables; // body별 남은 길이 비율 표(LW-1). 옵션 0·boneCut·B 조각은 빈 표다.
-        std::vector<uint32_t> m_PatchBoundaryFlags; // A 조각 패치 꼭짓점(추출 정점 번호)별 경계 플래그(LW-2a). 옵션 0·B 조각은 비어 있다.
+        std::vector<RemainLengthTable> m_RemainLengthTables; // body별 남은 길이 비율 표(LW-1). 일반 절단 A는 항상 저장하며 B·D5 bone-cut·influence·offset-copy 경로에서만 비어 있다.
+        std::vector<uint32_t> m_PatchBoundaryFlags; // A 조각 패치 꼭짓점(추출 정점 번호)별 경계 플래그(LW-2a). 일반 절단 A는 항상 저장하며 B·D5 bone-cut·influence·offset-copy 경로에서만 비어 있다.
         // A 조각 정점 중 SP7e2 경계 짝과 경계 플래그를 대조해 누락·초과 수를 기록한다.
         void CheckBoundaryFlags(const MeshComponent& pieceA);
         std::vector<Math::Matrix4> m_SkinSectionNodes;
