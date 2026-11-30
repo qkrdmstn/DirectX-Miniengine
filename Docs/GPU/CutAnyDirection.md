@@ -1,4 +1,4 @@
-상태: 진행 중 — CA-6a 구현·검증 완료(미커밋, base `ee550a2b`, 2026-12-01); CA-3a2b 완료, 회귀 근거는 Evidence 참조
+상태: 진행 중 — CA-4a 진단 리뷰 보완·검증 완료(미커밋, base `e7f79eb0`, 2026-12-01); CA-6a·CA-3a2b 완료, 근거는 Evidence 참조
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
@@ -116,7 +116,7 @@
 | CA-2 | D2 선택 통일(P=0·P=1·leaf fallback 금지)·MA 전용 중첩 선택 옵션 + MASEL 진단, 게시 보류 |
 | CA-3a | 로드 때 welded-edge 인접 표 + 절단 때 posed 부호·교차 성분, 진단 로그와 비용 측정만 |
 | CA-3b | 교차 성분 추출 마스크 확장(`PatchExtractCS`), provenance당 1회 추출·제거 |
-| CA-4a | 절단 뒤 연결 그래프(원본 잔여 + 결과 조각), 중첩 P 포함 진단만 |
+| CA-4a | 완료(미커밋, base `e7f79eb0`): PostCutGraph·MACUTG 진단만(공면 변·kind 2 보완), CPU 3종·Release·회귀 8/8·All 31/12/0 검증 |
 | CA-4b | anchor로 A/B_i/독립 분류·최종 집합 판정, 중첩 P 포함 진단만 |
 | CA-4c | 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` |
 | CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` |

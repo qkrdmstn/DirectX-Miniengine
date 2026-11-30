@@ -357,5 +357,8 @@
     <ClCompile Include="Scene\CrossingSnapshot.cpp" />
     <ClInclude Include="Scene\CrossingSnapshot.h" />
     <None Include="Scene\tests\CrossingComponentsTests.cpp" />
+    <ClCompile Include="Scene\PostCutGraph.cpp" />
+    <ClInclude Include="Scene\PostCutGraph.h" />
+    <None Include="Scene\tests\PostCutGraphTests.cpp" />
   </ItemGroup>
 </Project>

@@ -6,6 +6,7 @@
 #include "SkeletalBoundaryChecks.h"
 #include "PatchSkinning.h"
 #include "CrossingSnapshot.h"
+#include "PostCutGraph.h"
 #include "CollisionDebugDraw.h"
 #include "../../MeshCutting/Geometry/CutPlane.h"
 
@@ -45,6 +46,8 @@ namespace Viewer
         float SourceWorldWidth = 0;
         std::vector<uint32_t> Triangles;
         std::vector<std::array<uint32_t, 2>> IslandSources; // skin CPU section, section 로컬 삼각형
+        std::string GraphFailure; // 진단 입력 준비 실패 사유
+        std::vector<PostCutGraph::Triangle> GraphTriangles; // 진단 전용 제출 상태와 패치 부호
         IslandLabels Islands; // snapshot 수집 뒤 재라벨하여 GPU 분류에 사용한다.
         struct CutCrossing
         {

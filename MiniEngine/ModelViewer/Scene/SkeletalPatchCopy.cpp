@@ -1,4 +1,4 @@
-#include "SkeletalPatchCopy.h"
+﻿#include "SkeletalPatchCopy.h"
 #include "CutPerfLog.h"
 #include "CommandListManager.h"
 #include "GraphicsCore.h"
@@ -6555,6 +6555,54 @@ namespace Viewer
         LogCapDiagnostics(result, m_Retry.Index, m_Retry.Attempt);
         LogCapCrossings(result, m_Retry.Index, m_Retry.Attempt);
 
+        // cap 진단 직후 그래프만 계산하고 출력은 측정 구간 밖에서 수행한다.
+        if (g_MALoopDiagnostics && !CutPerf::Quiet()) WritePatchLogSafely([&]()
+        {
+            // 진단 입력 실패도 게시 경로와 격리한다.
+            try
+            {
+                // 준비 실패는 요청과 선분 문맥을 포함한 실패 로그로 보낸다.
+                if (!m_SkinPatch || m_SkinPatch->GraphTriangles.empty())
+                    throw std::runtime_error(m_SkinPatch && !m_SkinPatch->GraphFailure.empty()
+                        ? m_SkinPatch->GraphFailure : "input unavailable");
+                const double start = CutPerf::NowMs();
+                const auto& topo = m_Job.m_Input->GetSource()->m_WeldedEdgeTopology;
+                const auto graph = PostCutGraph::Build(topo,
+                    m_SkinPatch->GraphTriangles, uint32_t(m_SkinPatch->IslandSources.size()), result.CapSegments);
+                const double ms = CutPerf::NowMs() - start;
+                std::string sizes, loops;
+                uint32_t same = 0;
+                for (uint32_t size : graph.CompSize) sizes += (sizes.empty() ? "" : ",") + std::to_string(size);
+                for (const auto& loop : graph.LoopComp)
+                {
+                    loops += (loops.empty() ? "" : ",") + std::to_string(loop.first) + ":"
+                        + std::to_string(loop.second[0]) + "/" + std::to_string(loop.second[1]);
+                    same += loop.second[0] == loop.second[1] && loop.second[0] != UINT32_MAX;
+                }
+                PatchLog("MACUTG request=%llu attempt=%u valid=1 nodes=%u comps=%zu compSizes=[%s] loops=%zu loopComps=[%s] sameCompLoops=%u ambiguousLoops=%zu unresolvedLoops=%zu boundaryEdges=%u nonManifoldEdges=%u ms=%.3f ms_nodes=%.3f ms_union=%.3f ms_loops=%.3f\n",
+                    m_Retry.Index, m_Retry.Attempt, graph.Nodes, graph.CompSize.size(), sizes.c_str(),
+                    graph.LoopComp.size(), loops.c_str(), same, graph.AmbiguousLoops.size(), graph.UnresolvedLoops.size(),
+                    topo.BoundaryEdges, topo.NonManifoldEdges, ms, graph.MsNodes, graph.MsUnion, graph.MsLoops);
+            }
+            catch (const std::exception& e)
+            {
+                // 진단 예외를 게시 경로와 격리하면서 요청과 첫 선분을 남긴다.
+                PatchLog("MACUTG request=%llu attempt=%u valid=0 reason=\"%s\" leader=%u/tri=%u\n",
+                    m_Retry.Index, m_Retry.Attempt, e.what(),
+                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[1],
+                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[0]);
+            }
+            catch (...)
+            {
+                // 표준 예외가 아닌 실패도 누락 없이 남긴다.
+                PatchLog("MACUTG request=%llu attempt=%u valid=0 reason=unknown leader=%u/tri=%u\n",
+                    m_Retry.Index, m_Retry.Attempt,
+                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[1],
+                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[0]);
+            }
+            return std::string();
+        });
+
         // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
         if (!CutPerf::Quiet())
         {
@@ -8518,8 +8566,8 @@ namespace Viewer
             frames.at(skin) = uint32_t(s);
         }
 
-        // 패치 삼각형이 참조하는 정점만 중복 없이 PreparePoseCS와 같은 방식으로 스키닝한다.
-        for (const auto& source : patch.IslandSources)
+        // 패치와 진단 incident가 공유하는 정점 부호를 같은 스키닝 식으로 계산한다.
+        const auto prepareSigns = [&](const std::array<uint32_t, 2>& source)
         {
             const uint32_t skin = source[0];
             const auto& section = model.m_SkinCpuSections.at(skin);
@@ -8550,7 +8598,10 @@ namespace Viewer
                 if (m_IslandVerify)
                     cpuDistances[skin][v] = distance;
             }
-        }
+        };
+
+        // 실제 패치가 사용하는 정점만 먼저 준비한다.
+        for (const auto& source : patch.IslandSources) prepareSigns(source);
 
         // 모든 비교가 성공해야 동일 번호의 CPU 점수와 GPU 표를 함께 소비한다.
         bool distanceMatch = false;
@@ -8678,6 +8729,66 @@ namespace Viewer
         patch.Islands = m_IslandLabels = LabelPatchIslands(model.m_LatticeTopology, model.m_SkinCpuSections,
             patch.IslandSources, signs, group);
         cutPerfLabel.End();
+
+        // 진단 옵션에서만 Submit draw 순서의 제거 상태를 위상 번호로 옮긴다.
+        if (g_MALoopDiagnostics && !CutPerf::Quiet()) try
+        {
+            const auto& topo = model.m_WeldedEdgeTopology;
+            patch.GraphFailure.clear();
+            patch.GraphTriangles.assign(topo.SectionFirstTriangle.back(), PostCutGraph::Triangle());
+
+            // 잔여 원본도 공면 변의 음수 incident 조회에 필요한 부호를 보관한다.
+            for (size_t section = 0; section + 1 < topo.SectionFirstTriangle.size(); ++section)
+                for (uint32_t t = topo.SectionFirstTriangle[section]; t < topo.SectionFirstTriangle[section + 1]; ++t)
+                {
+                    // 패치 밖 잔여 원본도 동일 제출 pose로 부호를 준비한다.
+                    prepareSigns({uint32_t(section), t - topo.SectionFirstTriangle[section]});
+                    for (uint32_t k = 0; k < 3; ++k)
+                        patch.GraphTriangles[t].Signs[k] = signs.at(section).at(model.m_LatticeTopology.Indices.at(section)
+                            .at(3 * (t - topo.SectionFirstTriangle[section]) + k));
+                }
+
+            // 실제 제출 draw의 제거 상태를 원본 삼각형 번호에 대응시킨다.
+            uint32_t first = 0;
+            for (size_t section = 0; section < m_Input->GetSections().size(); ++section)
+            {
+                const auto& mesh = m_Input->GetMesh(section);
+                for (uint32_t d = 0; d < mesh.numDraws; ++d)
+                {
+                    const uint32_t count = mesh.draw[d].primCount / 3;
+                    for (const auto& range : topo.DrawRanges)
+                        if (range.SourceMesh == m_Input->GetSections()[section].SourceMesh && range.DrawId == d)
+                            for (uint32_t t = 0; t < count; ++t)
+                                patch.GraphTriangles.at(topo.SectionFirstTriangle.at(range.SkinSection) + range.LocalFirstTriangle + t)
+                                    .Available = first + t >= m_State.size() || !(m_State[first + t] & 0x80000000u);
+                    first += count;
+                }
+            }
+
+            // 기존 부호와 실제 반평면 부분을 패치 번호에 대응시킨다.
+            for (uint32_t t = 0; t < patch.IslandSources.size(); ++t)
+            {
+                const auto source = patch.IslandSources[t];
+                auto& item = patch.GraphTriangles.at(topo.SectionFirstTriangle.at(source[0]) + source[1]);
+                item.Patch = t;
+                for (uint32_t k = 0; k < 3; ++k)
+                    item.Signs[k] = signs.at(source[0]).at(model.m_LatticeTopology.Indices.at(source[0]).at(3 * source[1] + k));
+                for (uint32_t side = 0; side < 2; ++side)
+                    if (patch.Islands.TriangleSideIsland.at(t)[side] != UINT32_MAX) item.Sides |= 1u << side;
+            }
+        }
+        catch (const std::exception& e)
+        {
+            // 실패 사유를 결과 회수 시 요청 번호와 함께 기록하도록 보존한다.
+            patch.GraphFailure = e.what();
+            patch.GraphTriangles.clear();
+        }
+        catch (...)
+        {
+            // 알 수 없는 입력 실패도 빈 입력과 구분한다.
+            patch.GraphFailure = "unknown input preparation";
+            patch.GraphTriangles.clear();
+        }
 
         // 검증된 셀만 역참조하고 GPU root와 CPU 섬 번호의 양방향 대응을 비교한다.
         if (m_IslandVerify && distanceMatch && m_IslandConverged)

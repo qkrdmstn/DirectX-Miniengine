@@ -1,4 +1,4 @@
-상태: 진행 중 — CA-6a Release 검증 완료(미커밋, base `ee550a2b`, 2026-12-01); 선행 CA-1·CA-2 기록 보존
+상태: 진행 중 — CA-4a 리뷰 보완·재검증 완료(미커밋, base `e7f79eb0`, 2026-12-01); CA-6a·CA-1·CA-2 근거 보존
 
 # 어떤 방향의 절단도 게시하기 — 검증 근거
 
@@ -158,3 +158,29 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
 - 기존 DXGI #80·D3D12 WARNING #974/#1008 및 빌드의 pwsh.exe 누락 메시지는 유지됐다(이전 CA2 빌드에도 있음). 외부 디버그 helper의 종료 직후 process 소멸 대기 부족으로 runner가 한 번 중단돼 대기를 추가한 뒤 회귀 8종을 다시 완료했다. 앱 크래시는 아니었다.
 - 추가 Xbot-V1 off 대조(기준/신규 각 2회): 원시 MALOOP leader·bad=1 그룹 구성은 같은 exe의 반복에서도 변했다. bit별 선분 수는 모두 동일(첫 시도 bad 0/1/4=19/86/190, cap 완료 19, uncapped 276; 재시도 bad 0/1=21/88, cap 완료 21, uncapped 88). mask·failed-ear·최종 사유도 같으며 원문·집계 JSON을 off-cross-*에 보존했다.
 - ModelViewer 잔류 프로세스·build.lock 없음, `git diff --check` 통과. Intermediate 삭제는 자동 승인 검토가 절대 경로 재귀 삭제를 `blocked by policy`로 거절하여 미수행했다. `%TEMP%CA6a-20261201Intermediate`가 남아 있으며 Output의 새 exe·CPU 실행 파일·로그도 보존했다.
+
+## CA-4a 절단 후 연결 그래프 (2026-12-01, 미커밋, base `e7f79eb0`)
+
+- `PostCutGraph::Build`는 잔여 원본·패치 반평면을 용접 변으로 연결한다. `DiagnoseIslands`의 기존 부호와 Submit State↔위상 대응을 보관하며, `OnCutResult`에서 재라벨·거절 전에 MACUTG를 기록한다. 기본 off인 `-ma-loop-diag 1` 전용이며 추가 GPU readback·게시 변경은 없다.
+- 산출물: `%TEMP%\CA4a-20261201-042231`의 build.log, CPU/, regressions.csv, Variety-comp/summary.csv, Debug-*/, MACUTG.csv, metrics.json. GPU NVIDIA GeForce MX450, driver `32.0.15.9186`, Release/x64, 작업 폴더 `MiniEngine/ModelViewer`, 전 실행 순차 처리.
+- 새 Output/Intermediate에서 Jolt·MiniPhysics 포함 Release 빌드 exit 0(185.9초), 지정 build.lock 생성·제거. CPU: PostCutGraphTests(튜브·연결 잔존·비다양체·중첩 shell·제거·결정성), SkeletalPatchTests 192, CrossingComponentsTests 257 모두 PASS.
+- `-debug 1` 회귀 8/8 PASS(202.3초). All도 `-debug 1 -cap-loop-local-cross 1 -ma-comp-extract 1`로 실행: 33사례/43요청 PASS 31 / REJECTED 12 / CRASH 0 / DIAG-MISSING 0(1490.0초). 이전 CA6a-ReviewFix 결과와 43요청 class·reason diff 0, 디버그 출력 D3D12 ERROR/CORRUPTION 0. 기존 DXGI #80은 유지됐다.
+- cap readback 37회 모두 MACUTG가 존재하며 167 loop 중 분리 167 / sameComp 0 / 미해결 0. Vertical은 Cesium V1/V2/V3#1=5성분·4loop, V3#2=9·3, V4 두 시도=2·1, V5=2·1; Xbot V1/V3#1=107·12, V2=108·13, V3#2=114·13, V5=99·4. Xbot V4는 readback 전 Incoming not OK로 그래프 없음.
+- X02 두 시도=111성분·16loop, X03=109·14로 최종 IslandConflict 유지. 03 유사 X04/X05(중첩 P4/P13/P37)=99·4 / 100·5, 전 loop가 서로 다른 성분을 잇는다. anchor·소유권 변경은 후속 CA-4b/4c 범위다.
+- MACUTG ms(p50/max, 계산 호출·retry 포함): 디버거 연결 All에서 Xbot n=18 7190.514/9332.012, CesiumMan n=19 123.829/235.522. 별도 일반 실행 V1+V3 각 3요청은 Xbot 52.165/62.180, CesiumMan 4.185/4.745ms, 6/6 PASS이며 성분·loop·sameComp 수 일치. 연속 두 번째 요청의 노드·변 수는 실행 간 차이가 있어 동일 입력 성능 비교로 해석하지 않는다.
+- 별도 읽기 전용 Codex 리뷰에서 지정 survey 대비 추가 구현 결함 없음. 평면 위 변은 survey의 side0=(max>0 또는 양쪽 0), side1=(min<0)을 그대로 따른다. 음수 면의 공면 변 소유와 GPU 방출 기하의 차이는 survey에 명시된 후속 설계 위험이다. 디버거 실행의 높은 할당 비용 원인은 확정하지 않았다.
+## CA-4a 리뷰 보완 재검증 (2026-12-01, 미커밋, base `e7f79eb0`)
+
+- 초기 리뷰에서 후속 위험으로 남긴 공면 변을 보완했다. `PostCutGraph::Build`는 side 1의 공면 변 접촉도 보존하며 같은 삼각형의 양쪽 노드는 직접 연결하지 않는다. 활성 kind 2 선분은 용접 변 incident의 음수 세 번째 정점에서 패치·잔여 원본 성분을 조회한다. 일반 교차 조회는 유지하며 성분 후보·선분 쌍 불일치는 ambiguous, 누락은 unresolved 루프로 남긴다.
+- 변 집합·이웃 임시 벡터를 제거하고 발견 즉시 union한다. 비다양체 incident는 참조로 순회하고 부모·패치 역참조 배열을 재사용한다. MACUTG는 고유 변 수 대신 `valid`, 실패 `reason`·`leader`/`tri`, `ambiguousLoops`, `unresolvedLoops`, `boundaryEdges`, `nonManifoldEdges`, `ms_nodes`·`ms_union`·`ms_loops`를 기록한다. 입력 준비·Build 예외는 게시와 격리한다.
+- 산출물: `%TEMP%\CA4a-Fixes-20261201-050629`의 build.log·CPU/·regressions.csv·Variety-comp/summary.csv·MACUTG.csv·MACUTG-phases.csv·MACUTG-totals.json·comparison-result.txt. 새 Output/Intermediate·Jolt 포함 Release/x64 빌드 exit 0, 187.6초, 지정 build.lock 생성·제거.
+- CPU 3종 PASS: PostCutGraph(음수-음수 공면 접촉·양방향 패치/잔여 접합·완전 공면 인접·kind 2/4 전용 및 일반 교차 혼합 루프·음수 incident 누락·모호성 포함), SkeletalPatch 192, CrossingComponents 257. `-debug 1` 지정 회귀 8/8 PASS, exit 0·timeout/FAIL 0, 73.2초.
+- 일반 실행(디버거 없음) `Run-CutVariety.ps1 -Set All -ExtraArgs "-cap-loop-local-cross 1 -ma-comp-extract 1"`: 33사례/43요청 PASS 31 / REJECTED 12 / CRASH 0 / DIAG-MISSING 0, 804.7초. 최초 CA-4a 기준 43요청 class·reason diff 0. ModelViewer는 전 실행 순차 처리했다.
+- MACUTG 37호출에서 valid=0은 0회. 167루프의 ambiguous/unresolved/sameComp는 각각 0/0/0이며 모두 서로 다른 성분 쌍을 조회했다. 두 모델 모두 boundaryEdges/nonManifoldEdges=0. 아래 시간은 retry 포함 일반 실행의 p50/max(ms), 로그 문자열 생성은 측정 밖이다.
+
+| 모델 (호출) | 전체 ms | ms_nodes | ms_union | ms_loops |
+| --- | ---: | ---: | ---: | ---: |
+| CesiumMan (19) | 0.235 / 0.403 | 0.015 / 0.024 | 0.215 / 0.378 | 0.004 / 0.008 |
+| Xbot (18) | 2.018 / 4.114 | 0.109 / 0.867 | 1.871 / 3.913 | 0.0065 / 0.080 |
+
+- 새 파일 3개 BOM·C++14 CPU 빌드·`git diff --check` 확인. 종료 후 ModelViewer·build.lock 없음. 자동 승인 검토가 새 빌드의 Intermediate 재귀 삭제를 `blocked by policy`로 거절하여 해당 하위 폴더는 남겼다. 기존 변경과 이전 빌드 폴더는 보존했다.
