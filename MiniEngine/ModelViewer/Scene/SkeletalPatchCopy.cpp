@@ -1652,12 +1652,16 @@ namespace Viewer
         return bytes;
     }
 
-    // Stale 전후 비교를 위해 원본 mask와 게시·물리 상태를 읽는다.
+    // 원본 존재를 검증하고 사전 거절 비교용 mask·게시·물리 상태를 읽는다.
     std::vector<uint64_t> SkeletalPatchCopy::ReadOriginalState(const Scene& scene, PhysicsSystem& physics) const
     {
         // 준비 owner와 분리된 원본의 상태만 모은다.
         const auto* owner = scene.FindObject(m_Break.Owner);
-        const auto* source = owner->FindMeshComponent(m_SourceMesh);
+        const auto* source = owner ? owner->FindMeshComponent(m_SourceMesh) : nullptr;
+        if (!source)
+        {
+            throw std::runtime_error("Original mesh missing");
+        }
         const auto* mask = source->GetTriangleMask();
         std::vector<uint64_t> result{ physics.GetSkeletalPhysics().GetTopologyGeneration(m_Break.Owner),
             mask ? mask->Revision : 0, mask ? mask->Pending.size() : 0 };
@@ -5134,7 +5138,7 @@ namespace Viewer
         std::vector<uint32_t> MissingLoopParents;
     };
 
-    // 교차점을 포함하는 실제 loop의 테두리 아일랜드를 GPU 분류 전에 재라벨한다.
+    // 실제 loop를 재라벨하고 다중 Missing 주입도 실패값으로 반환한다.
     static RelabelResult RelabelCapLoops(const CutResultEntry& result, SkeletalPatchBuffers& patch,
         const MeshCutting::CutPlaneData& plane) try
     {
@@ -5164,11 +5168,17 @@ namespace Viewer
             loops.erase(leader);
         }
         std::map<uint32_t, uint32_t> owners;
+
+        // 다중 절단의 첫 P를 누락시켜 게시 전 거절 경로를 검증한다.
+        uint32_t missing = 0;
+        CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
+        const bool injectMissing = missing && patch.Crossings.size() > 1;
         for (uint32_t i = 0; i < patch.Crossings.size(); ++i)
         {
             const auto& crossing = patch.Crossings[i];
             const std::array<float, 2> point = { Dot(u, crossing.Point), Dot(v, crossing.Point) };
-            const uint32_t selected = crossing.Valid ? SmallestContainingLatticeLoop(loops, point) : UINT32_MAX;
+            const uint32_t selected = crossing.Valid && !(injectMissing && i == 0)
+                ? SmallestContainingLatticeLoop(loops, point) : UINT32_MAX;
             PatchLog("MI4d2 body=%u P=%u child=%u crossingValid=%u crossing=(%g,%g,%g) childSide=%u loop=%u\n",
                 i + 1, crossing.Root, crossing.Child, crossing.Valid, float(crossing.Point.GetX()),
                 float(crossing.Point.GetY()), float(crossing.Point.GetZ()), crossing.ChildSide, selected);
@@ -5192,6 +5202,10 @@ namespace Viewer
         }
 
         // 모든 후보의 loop를 수집하되 실패하면 원본 아일랜드를 보존한다.
+        if (injectMissing)
+        {
+            output.Failure = LoopFailure::Missing;
+        }
         if (output.Failure != LoopFailure::None) return output;
 
         // 실제 loop의 자식 side는 B_i, 반대 side는 A로 요청하고 아일랜드 충돌을 함께 검사한다.
@@ -5918,8 +5932,8 @@ namespace Viewer
         m_BodyState = PatchBodyState::InProgress;
     }
 
-    // 복사본 결과를 먼저 소비하여 기존 Static 진단과 발행 집계에서 제외한다.
-    bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result)
+    // 요청 소유 결과는 null·복사 예외까지 거절로 소비하여 Static 발행 집계에서 제외한다.
+    bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
         // 새 C로 삭제한 이전 복사본의 늦은 결과도 격리한다.
         for (auto it = m_RetiredOwners.begin(); it != m_RetiredOwners.end(); ++it)
@@ -5942,18 +5956,38 @@ namespace Viewer
         // A는 양의 반공간이므로 B를 음의 법선으로 0.1 m 이동해 간격을 만든다.
         if (result.Status == CutResultStatus::Published)
         {
-            // cutter side 0/1을 직접 사용하며 물리 A/B skin 순서로 뒤집지 않는다.
+            // cutter side 0/1을 검증하고 누락은 공통 거절로 보낸다.
+            auto* owner = scene.FindObject(m_CopyOwner);
+            if (!owner)
+            {
+                throw std::runtime_error("Cut result owner missing");
+            }
+            const ComponentId ids[] = { result.Mesh, result.Other };
+            std::shared_ptr<const GeometryBuffers> inputs[2];
+            for (uint32_t side = 0; side < 2; ++side)
+            {
+                // component·revision·생성 geometry를 각각 확인한 뒤 입력을 보관한다.
+                const auto* piece = owner->FindMeshComponent(ids[side]);
+                if (!piece || !piece->GetGeometry() || !piece->GetGeometry()->GetGenerated())
+                {
+                    throw std::runtime_error("Cut result geometry missing");
+                }
+                inputs[side] = piece->GetGeometry()->GetGenerated();
+            }
+
+            // skin이 있을 때만 분류·압축과 기존 단일 P 폴백을 수행한다.
             if (m_SkinPatch)
             {
-                auto* owner = scene.FindObject(m_CopyOwner);
-                const ComponentId ids[] = { result.Mesh, result.Other };
-                const std::shared_ptr<const GeometryBuffers> inputs[] = {
-                    owner->FindMeshComponent(ids[0])->GetGeometry()->GetGenerated(),
-                    owner->FindMeshComponent(ids[1])->GetGeometry()->GetGenerated() };
                 CutPerf::Cpu cutPerfBodies("OnCutResult-classify-compact-submit");
                 try
                 {
                     // 다중 loop 실패는 게시 전에 거절하고 단일 P의 기존 동작은 유지한다.
+                    uint32_t missing = 0;
+                    CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
+                    const bool checkMissing = missing && m_BodySides.size() > 2;
+                    const auto preparedOwner = m_CopyOwner;
+                    const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
+                    const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
                     const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane);
                     if (m_BodySides.size() > 2 && relabel.Failure != LoopFailure::None)
                     {
@@ -5961,6 +5995,22 @@ namespace Viewer
                             : relabel.Failure == LoopFailure::SharedLoop ? "SharedLoop"
                             : relabel.Failure == LoopFailure::IslandConflict ? "IslandConflict" : "RelabelException";
                         RejectCutResult(scene, failure);
+
+                        // 기존 skin 실패 주입처럼 원본·이력과 요청 정리 결과를 대조한다.
+                        if (checkMissing)
+                        {
+                            const bool clean = !scene.FindObject(preparedOwner) && !m_CopyOwner
+                                && !m_BodyJob && !GetBodyResult() && m_BodyState == PatchBodyState::None
+                                && m_PreparedIds.empty() && !m_SkinPatch && !m_BreakReady && !m_RequestId
+                                && !m_ReadyCut && !m_ReadyCaps && !m_ReadyUncapped && !m_Job.IsPending()
+                                && !m_CutPending && !m_CutInFlight && !m_BonePending && m_Removal.empty()
+                                && m_SkinSnapshots.empty() && m_Attachments.empty() && m_PendingDetachRoots.empty()
+                                && m_MultiBreaks.empty() && !m_MultiPrepare;
+                            const bool unchanged = original == ReadOriginalState(scene, *m_Physics);
+                            const bool history = detach == ReadDetachCheckBytes(scene);
+                            PatchLog("MAREJ missing injection cleanup=%s original/mask/constraint=%s history=%s publish=0 break=0 mask=0\n",
+                                clean ? "PASS" : "FAIL", unchanged ? "PASS" : "FAIL", history ? "PASS" : "FAIL");
+                        }
                         return true;
                     }
                     if (relabel.Failure == LoopFailure::Exception)
@@ -6001,7 +6051,12 @@ namespace Viewer
 
             // 원본 게시 전 준비 owner의 두 조각은 모든 pass에서 계속 숨긴다.
             if (!m_OffsetCopy)
-                for (const auto& piece : scene.FindObject(m_CopyOwner)->GetMeshComponents()) piece->PublishVisible = false;
+            {
+                for (const auto& piece : owner->GetMeshComponents())
+                {
+                    piece->PublishVisible = false;
+                }
+            }
 
             // 결과와 진단 수치를 보관하여 다음 Update에서 비동기 완료를 기다린다.
             m_ReadyCut = std::make_shared<CutResultEntry>(result);
@@ -6010,6 +6065,19 @@ namespace Viewer
             return true;
         }
         FinishCutResult(scene, result, cutting.LastCaps, cutting.LastUncapped);
+        return true;
+    }
+
+    catch (const std::exception& error)
+    {
+        // 결과 접근과 복사 할당 실패도 이 요청의 소비 완료로 처리한다.
+        RejectCutResult(scene, error.what());
+        return true;
+    }
+    catch (...)
+    {
+        // 비표준 예외도 Static 결과 경로로 빠지지 않게 한다.
+        RejectCutResult(scene, "CutResultException");
         return true;
     }
 
@@ -6335,7 +6403,7 @@ namespace Viewer
         }
     }
 
-    // 요청 몸체 수의 준비 ID와 skin을 확보한 뒤 단일 또는 batch break를 제출한다.
+    // 몸체 준비와 큐 호출 실패는 거절하고 큐 성공 뒤 진단 예외는 격리한다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
         // 성능 로그에 마무리 단계 시작 시각과 CPU 구간을 남긴다.
@@ -6373,6 +6441,36 @@ namespace Viewer
                     if (!GetBodyResult())
                     {
                         throw std::runtime_error("MI4d2 union compaction failed");
+                    }
+
+                    // 모든 skin 준비와 원본 revision 검사가 끝난 뒤 batch를 한 번 제출한다.
+                    if (m_MultiPrepare)
+                    {
+                        if (DiscardStaleCutResult(scene))
+                        {
+                            return;
+                        }
+                        m_MultiBefore = ReadOriginalState(scene, *m_Physics);
+
+                        // 실제 runtime constraint handle 수를 제출 전 기준으로 보관한다.
+                        SkeletalRigState rig;
+                        auto& skeletal = m_Physics->GetSkeletalPhysics();
+                        skeletal.ReadDiagnosticState(m_Break.Owner, rig);
+                        m_MultiConstraints = 0;
+                        for (uint32_t joint = 0; joint < rig.Joints.size(); ++joint)
+                        {
+                            m_MultiConstraints += skeletal.GetConstraintHandle(m_Break.Owner, joint) != MiniPhysics::InvalidConstraint;
+                        }
+
+                        // 기본 off인 거절 진단은 마지막 요청의 세대만 틀리게 한다.
+                        auto requests = m_MultiBreaks;
+                        uint32_t reject = 0;
+                        CommandLineArgs::GetInteger(L"skeletal-multi-reject", reject);
+                        if (reject && !requests.empty())
+                        {
+                            ++requests.back().ExpectedTopologyGeneration;
+                        }
+                        m_RequestId = m_Physics->QueueBreaks(requests, true);
                     }
                 }
                 catch (const std::exception& error)
@@ -6427,38 +6525,20 @@ namespace Viewer
                     return;
                 }
 
-                // 모든 skin 준비와 원본 revision 검사가 끝난 뒤 batch를 한 번 제출한다.
-                if (m_MultiPrepare)
+                // 큐 성공 이후 진단 실패는 제출된 break를 거절하지 않는다.
+                if (m_RequestId)
                 {
-                    if (DiscardStaleCutResult(scene))
-                    {
-                        return;
-                    }
-                    m_MultiBefore = ReadOriginalState(scene, *m_Physics);
-
-                    // 실제 runtime constraint handle 수를 제출 전 기준으로 보관한다.
-                    SkeletalRigState rig;
-                    auto& skeletal = m_Physics->GetSkeletalPhysics();
-                    skeletal.ReadDiagnosticState(m_Break.Owner, rig);
-                    m_MultiConstraints = 0;
-                    for (uint32_t joint = 0; joint < rig.Joints.size(); ++joint)
-                    {
-                        m_MultiConstraints += skeletal.GetConstraintHandle(m_Break.Owner, joint) != MiniPhysics::InvalidConstraint;
-                    }
-
-                    // 기본 off인 거절 진단은 마지막 요청의 세대만 틀리게 한다.
-                    auto requests = m_MultiBreaks;
-                    uint32_t reject = 0;
-                    CommandLineArgs::GetInteger(L"skeletal-multi-reject", reject);
-                    if (reject)
-                    {
-                        ++requests.back().ExpectedTopologyGeneration;
-                    }
-                    m_RequestId = m_Physics->QueueBreaks(requests, true);
                     m_BreakReady = false;
-                    PatchLog("MI4h2 queued RequestId=%llu count=%zu %s\n", m_RequestId,
-                        requests.size(), m_Physics->IsSimulationRunning() ? "" : "paused: waiting");
-                    LogCutResult(scene, "multi bodies awaiting batch", caps, uncapped, result.Error);
+                    m_Completed = true;
+                    try
+                    {
+                        PatchLog("MI4h2 queued RequestId=%llu count=%zu %s\n", m_RequestId,
+                            m_MultiBreaks.size(), m_Physics->IsSimulationRunning() ? "" : "paused: waiting");
+                        LogCutResult(scene, "multi bodies awaiting batch", caps, uncapped, result.Error);
+                    }
+                    catch (...)
+                    {
+                    }
                     return;
                 }
 
@@ -6470,114 +6550,156 @@ namespace Viewer
                 return;
             }
 
-            // 기존 단일 break의 두 준비물은 요청의 반공간 순서로 대응한다.
-            m_PreparedIds.assign(m_BodySides.size(), InvalidComponentId);
-            for (size_t body = 0; body < m_BodySides.size(); ++body)
+            // 두 몸체의 모든 준비와 큐 호출 자체까지만 거절 경계에 넣는다.
+            try
             {
-                // 두 side 출력에서 몸체의 기존 폴백 반공간을 선택한다.
-                m_PreparedIds[body] = m_BodySides[body] == 0 ? result.Mesh : result.Other;
-            }
-            const auto* compacted = GetBodyResult();
-
-            // 전체 side 다수결과 무관하게 검증된 두 몸체의 압축 결과를 게시한다.
-            const char* fallbackReason = !compacted ? "compaction unavailable/failed"
-                : compacted->Triangles.size() != 2 ? "invalid compacted body count"
-                : !compacted->Triangles[0] || !compacted->Triangles[1] ? "empty compacted body" : nullptr;
-            const bool fallback = fallbackReason != nullptr;
-            if (!m_OffsetCopy && !fallback)
-            {
-                // 공통 revision 생성과 몸체별 section 선택 시간을 합산한다.
-                CutPerf::Cpu cutPerfRevision("FinishCutResult-select-sections");
-                const auto revision = GeometryRevision::FromGenerated(compacted->Geometry);
-                cutPerfRevision.End();
-                for (uint32_t body = 0; body < 2; ++body)
+                // 숨긴 owner가 사라졌으면 준비를 시작하지 않는다.
+                if (!staging)
                 {
-                    // 기존 선택과 교체 순서를 유지하며 section 선택을 분리 계측한다.
-                    auto* piece = staging->FindMeshComponent(m_PreparedIds[body]);
-                    CutPerf::Cpu cutPerfSelect("FinishCutResult-select-sections");
-                    const auto selected = revision->SelectSections(compacted->Sections[body]);
-                    cutPerfSelect.End();
-
-                    // A/B geometry 교체 비용은 요청별 합계로 기록한다.
-                    CutPerf::Cpu cutPerfGeometry("FinishCutResult-set-geometry");
-                    if (!piece->SetGeometry(selected))
-                        throw std::runtime_error("MI3d body geometry rejected");
+                    throw std::runtime_error("Cut staging owner missing");
                 }
-            }
 
-            // 실제 게시할 삼각형 수와 기존 side 대체 여부를 한 번 기록한다.
-            if (!m_OffsetCopy)
-            {
-                uint32_t triangles[2]{};
-                for (uint32_t body = 0; body < 2; ++body)
+                // 기존 단일 break의 두 준비물은 요청의 반공간 순서로 대응한다.
+                m_PreparedIds.assign(m_BodySides.size(), InvalidComponentId);
+                for (size_t body = 0; body < m_BodySides.size(); ++body)
                 {
-                    const auto& revision = *staging->FindMeshComponent(m_PreparedIds[body])->GetGeometry();
-                    for (const auto& section : revision.GetSections())
-                        triangles[body] += revision.GetGenerated()->Meshes[section.SourceMesh].ibSize / 12;
-                }
-                PatchLog("MI3d publish body0 tris=%u body1 tris=%u fallback=%u\n", triangles[0], triangles[1], fallback);
-                if (fallback)
-                {
-                    PatchLog("MI3d fallback: %s; existing side results\n", fallbackReason);
-                }
-            }
-            // cutter 출력과 추출 출처가 살아 있는 동안 A/B skin 입력을 동기로 생성한다.
-            if (m_SkinPatch && m_SkinSnapshots.size() == m_BodySides.size())
-            {
-                auto* owner = scene.FindObject(m_CopyOwner);
-                for (uint32_t body = 0; body < 2; ++body)
-                {
-                    auto* piece = owner->FindMeshComponent(m_PreparedIds[body]);
-                    if (piece && m_SkinSnapshots[body].SkinningAllowed)
+                    // 두 side 출력에서 몸체의 기존 폴백 반공간을 선택한다.
+                    m_PreparedIds[body] = m_BodySides[body] == 0 ? result.Mesh : result.Other;
+
+                    // 지연 완료 중 사라진 준비물도 null 역참조 없이 거절한다.
+                    const auto* piece = staging->FindMeshComponent(m_PreparedIds[body]);
+                    if (!piece || !piece->GetGeometry() || !piece->GetGeometry()->GetGenerated())
                     {
-                        // 몸체별 skin 생성의 전체 CPU 비용을 각각 기록한다.
-                        CutPerf::Cpu cutPerfSkin(body == 0 ? "FinishCutResult-piece-skin-A" : "FinishCutResult-piece-skin-B");
-                        BuildPieceSkin(*piece, *piece->GetGeometry()->GetGenerated(), *m_SkinPatch, body);
+                        throw std::runtime_error("Prepared body geometry missing");
                     }
                 }
-            }
+                const auto* compacted = GetBodyResult();
 
-            // 추출 패치 자원 해제에 걸리는 시간을 별도로 기록한다.
-            CutPerf::Cpu cutPerfReset("FinishCutResult-skin-reset");
-            m_SkinPatch.reset();
-            cutPerfReset.End();
-
-            // A/B 준비 성공 뒤에만 저장된 C 세대로 무충격 break를 요청한다.
-            if (m_BreakReady)
-            {
-                // 물리 상태 복사부터 break 제출까지의 CPU 비용을 기록한다.
-                CutPerf::Cpu cutPerfBreak("FinishCutResult-queue-break");
-                SkeletalRigState before;
-                m_Physics->GetSkeletalPhysics().ReadDiagnosticState(m_Break.Owner, before);
-                m_DynamicBefore = 0;
-                for (const auto& body : before.Bodies) m_DynamicBefore += body.Motion == MiniPhysics::BodyMotion::Dynamic;
-                // 진단에서만 저장된 topology 세대를 바꿔 실제 Stale 거절 경로를 통과시킨다.
-                auto request = m_Break;
-                if (m_ForceStale) ++request.ExpectedTopologyGeneration;
-
-                // 압축 후 skin 준비가 끝난 시점에도 원본이 같을 때만 관절을 끊는다.
-                if (DiscardStaleCutResult(scene)) return;
-                m_RequestId = m_Physics->QueueBreak(request, true);
-                PatchLog("SP7b queued RequestId=%llu JointId=%u ParentNode=%u %s\n", m_RequestId,
-                    m_Break.JointId, m_Incoming.ParentNode, m_Physics->IsSimulationRunning() ? "" : "paused: waiting");
-                m_BreakReady = false;
-            }
-
-            if (!m_OffsetCopy)
-            {
-                // C snapshot의 외곽 정점을 숨긴 A/B의 baked 정점과 대응시킨다.
-                if (!m_ForceStale && m_BreakCheck)
+                // 전체 side 다수결과 무관하게 검증된 두 몸체의 압축 결과를 게시한다.
+                const char* fallbackReason = !compacted ? "compaction unavailable/failed"
+                    : compacted->Triangles.size() != 2 ? "invalid compacted body count"
+                    : !compacted->Triangles[0] || !compacted->Triangles[1] ? "empty compacted body" : nullptr;
+                const bool fallback = fallbackReason != nullptr;
+                if (!m_OffsetCopy && !fallback)
                 {
-                    const auto* prepared = scene.FindObject(m_CopyOwner);
-                    const MeshComponent* pieces[] = { prepared->FindMeshComponent(m_PreparedIds[0]), prepared->FindMeshComponent(m_PreparedIds[1]) };
+                    // 공통 revision 생성과 몸체별 section 선택 시간을 합산한다.
+                    CutPerf::Cpu cutPerfRevision("FinishCutResult-select-sections");
+                    const auto revision = GeometryRevision::FromGenerated(compacted->Geometry);
+                    cutPerfRevision.End();
+                    for (uint32_t body = 0; body < 2; ++body)
+                    {
+                        // 기존 선택과 교체 순서를 유지하며 section 선택을 분리 계측한다.
+                        auto* piece = staging->FindMeshComponent(m_PreparedIds[body]);
+                        CutPerf::Cpu cutPerfSelect("FinishCutResult-select-sections");
+                        const auto selected = revision->SelectSections(compacted->Sections[body]);
+                        cutPerfSelect.End();
 
-                    // 짝 누락도 게시·after60 측정에서 FAIL로 집계하도록 대응 결과를 보존한다.
-                    PairBoundary(pieces, m_Boundary, m_BoundaryPairs);
-                    if (pieces[0])
-                        CheckBoundaryFlags(*pieces[0]);
+                        // A/B geometry 교체 비용은 요청별 합계로 기록한다.
+                        CutPerf::Cpu cutPerfGeometry("FinishCutResult-set-geometry");
+                        if (!piece->SetGeometry(selected))
+                            throw std::runtime_error("MI3d body geometry rejected");
+                    }
                 }
-                LogCutResult(scene, reason, caps, uncapped, result.Error);
+
+                // 실제 게시할 삼각형 수와 기존 side 대체 여부를 한 번 기록한다.
+                if (!m_OffsetCopy)
+                {
+                    uint32_t triangles[2]{};
+                    for (uint32_t body = 0; body < 2; ++body)
+                    {
+                        const auto& revision = *staging->FindMeshComponent(m_PreparedIds[body])->GetGeometry();
+                        for (const auto& section : revision.GetSections())
+                            triangles[body] += revision.GetGenerated()->Meshes[section.SourceMesh].ibSize / 12;
+                    }
+                    PatchLog("MI3d publish body0 tris=%u body1 tris=%u fallback=%u\n", triangles[0], triangles[1], fallback);
+                    if (fallback)
+                    {
+                        PatchLog("MI3d fallback: %s; existing side results\n", fallbackReason);
+                    }
+                }
+                // cutter 출력과 추출 출처가 살아 있는 동안 A/B skin 입력을 동기로 생성한다.
+                if (m_SkinPatch && m_SkinSnapshots.size() == m_BodySides.size())
+                {
+                    auto* owner = scene.FindObject(m_CopyOwner);
+                    for (uint32_t body = 0; body < 2; ++body)
+                    {
+                        auto* piece = owner->FindMeshComponent(m_PreparedIds[body]);
+                        if (piece && m_SkinSnapshots[body].SkinningAllowed)
+                        {
+                            // 몸체별 skin 생성의 전체 CPU 비용을 각각 기록한다.
+                            CutPerf::Cpu cutPerfSkin(body == 0 ? "FinishCutResult-piece-skin-A" : "FinishCutResult-piece-skin-B");
+                            BuildPieceSkin(*piece, *piece->GetGeometry()->GetGenerated(), *m_SkinPatch, body);
+                        }
+                    }
+                }
+
+                // 추출 패치 자원 해제에 걸리는 시간을 별도로 기록한다.
+                CutPerf::Cpu cutPerfReset("FinishCutResult-skin-reset");
+                m_SkinPatch.reset();
+                cutPerfReset.End();
+
+                // A/B 준비 성공 뒤에만 저장된 C 세대로 무충격 break를 요청한다.
+                if (m_BreakReady)
+                {
+                    // 물리 상태 복사부터 break 제출까지의 CPU 비용을 기록한다.
+                    CutPerf::Cpu cutPerfBreak("FinishCutResult-queue-break");
+                    SkeletalRigState before;
+                    m_Physics->GetSkeletalPhysics().ReadDiagnosticState(m_Break.Owner, before);
+                    m_DynamicBefore = 0;
+                    for (const auto& body : before.Bodies) m_DynamicBefore += body.Motion == MiniPhysics::BodyMotion::Dynamic;
+                    // 진단에서만 저장된 topology 세대를 바꿔 실제 Stale 거절 경로를 통과시킨다.
+                    auto request = m_Break;
+                    if (m_ForceStale) ++request.ExpectedTopologyGeneration;
+
+                    // 압축 후 skin 준비가 끝난 시점에도 원본이 같을 때만 관절을 끊는다.
+                    if (DiscardStaleCutResult(scene)) return;
+                    m_RequestId = m_Physics->QueueBreak(request, true);
+                    m_BreakReady = false;
+                }
+            }
+            catch (const std::exception& error)
+            {
+                // geometry·skin·할당·큐 실패는 원본 변경 없이 정리한다.
+                RejectCutResult(scene, error.what());
                 return;
+            }
+            catch (...)
+            {
+                // 비표준 준비 예외도 동일한 거절로 끝낸다.
+                RejectCutResult(scene, "BodyPreparationException");
+                return;
+            }
+
+            // 큐 성공 뒤 완료 상태를 먼저 기록하고 진단 예외를 격리한다.
+            m_Completed = true;
+            try
+            {
+                if (m_RequestId)
+                {
+                    PatchLog("SP7b queued RequestId=%llu JointId=%u ParentNode=%u %s\n", m_RequestId,
+                        m_Break.JointId, m_Incoming.ParentNode, m_Physics->IsSimulationRunning() ? "" : "paused: waiting");
+                }
+                if (!m_OffsetCopy)
+                {
+                    // C snapshot의 외곽 정점을 숨긴 A/B의 baked 정점과 대응시킨다.
+                    if (!m_ForceStale && m_BreakCheck)
+                    {
+                        const auto* prepared = scene.FindObject(m_CopyOwner);
+                        const MeshComponent* pieces[] = { prepared->FindMeshComponent(m_PreparedIds[0]), prepared->FindMeshComponent(m_PreparedIds[1]) };
+
+                        // 짝 누락도 게시·after60 측정에서 FAIL로 집계하도록 대응 결과를 보존한다.
+                        PairBoundary(pieces, m_Boundary, m_BoundaryPairs);
+                        if (pieces[0])
+                            CheckBoundaryFlags(*pieces[0]);
+                    }
+                    LogCutResult(scene, reason, caps, uncapped, result.Error);
+                    return;
+                }
+            }
+            catch (...)
+            {
+                // 제출한 break의 소유권은 진단 실패와 무관하게 유지한다.
+                if (!m_OffsetCopy) return;
             }
             auto* owner = scene.FindObject(m_CopyOwner);
             auto* piece = owner ? owner->FindMeshComponent(result.Other) : nullptr;
@@ -6594,8 +6716,14 @@ namespace Viewer
             context.Finish();
             // 게시된 실제 월드 TRS의 변화를 읽어 단위와 변환 모드 적용을 확인한다.
             const Math::Vector3 actual = piece->GetWorldTransform(owner->GetTransform()).GetTranslation() - before;
-            PatchLog("Skeletal patch B gap world=%.6f delta=(%.6f,%.6f,%.6f)\n",
-                float(Math::Length(actual)), float(actual.GetX()), float(actual.GetY()), float(actual.GetZ()));
+            try
+            {
+                PatchLog("Skeletal patch B gap world=%.6f delta=(%.6f,%.6f,%.6f)\n",
+                    float(Math::Length(actual)), float(actual.GetX()), float(actual.GetY()), float(actual.GetZ()));
+            }
+            catch (...)
+            {
+            }
         }
         else
         {
@@ -6603,7 +6731,15 @@ namespace Viewer
             m_SkinPatch.reset();
             PatchLog("Skeletal patch B gap not applied: %s\n", reason);
         }
-        LogCutResult(scene, reason, caps, uncapped, result.Error);
+        // 최종 진단도 완료 상태를 먼저 확정하고 로그 실패를 격리한다.
+        m_Completed = true;
+        try
+        {
+            LogCutResult(scene, reason, caps, uncapped, result.Error);
+        }
+        catch (...)
+        {
+        }
 
         // 절단 자체가 실패하면 숨긴 준비물도 즉시 버린다.
         if (!m_OffsetCopy && result.Status != CutResultStatus::Published)
