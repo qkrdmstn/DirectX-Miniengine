@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c 연속 요청(-ma-plane-list) 완료(2026-11-30), MA-5c2 두 번째 절단 종료 수정(Request 예외 경계·MI4b SKIP) 완료(2026-11-30), MA-5d 행렬 스크립트(Tools/CutPerf/Run-CutAnywhere.ps1, 21칸) 완료(2026-11-30), MA-5e 행렬 실행·판정 완료(2026-11-30, CRASH 0·SKINSTALE 0, MA-5 완료), D5 결정 대기, MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -131,3 +131,40 @@ struct MultiRetryState
 6. 다중 off 회귀: 같은 인자·프레임에서 선택 결과와 MI 로그가 control과 같다. 시간·ID 같은 변동 필드는 비교에서 뺀다. RS/AR-4와 ST-4 검사도 PASS.
 7. Release·Debug 빌드 통과, `-debug 1`에서 D3D12 ERROR 0.
 8. 사용자가 임의 위치 절단을 직접 보고 확인한다.
+
+## MA-5 행렬 결과 (2026-11-30)
+
+환경: ab9317e2, Release, NVIDIA GeForce MX450(드라이버 32.0.15.9186, 노트북 겸 Intel Iris Xe), `-skeletal-break-demo-cut-time 0`, delay 2, `-physics-query-exit 900`, `-cut-perf-quiet 0`. `Run-CutAnywhere.ps1`을 두 번 실행했다(run1/run2).
+
+표기: `class 결과 uncapped 합계ms(run1/run2)`. SKINSTALE(checked)은 전 칸 0이다. 연속 칸은 요청 1/2/3 순이다.
+
+| 칸 | Xbot | CesiumMan |
+| --- | --- | --- |
+| 01 양 허벅지 | PASS 게시 0, 96/208 | PASS 게시 0, 79/154 |
+| 02 허리 | PASS 게시 0, 93/131 | PASS 게시 0, 72/92 |
+| 03 척추+양팔 | PASS 게시 0, 89/158 | PASS 게시 **44**, 68/124 |
+| 04 어깨 | PASS 게시 0, 96/165 | PASS 게시 **61**, 82/178 |
+| 05 무릎 | PASS 게시 0, 79/173 | PASS 게시 0, 63/174 |
+| 06 손 | PASS 게시 0, 87/184 | PASS 게시 0, 60/168 |
+| 07 허벅지·허벅지·팔 | PASS 3게시 0/0/0, 86/89/72 (131/127/114) | PASS 3게시 **10/6/14**, 61/59/60 (110/119/189) |
+| 08 팔·허벅지·허벅지 | PASS 3게시 0/0/0, 94/70/74 (109/147/100) | PASS 3게시 **13/13/6**, 61/60/58 (136/173/103) |
+| 09 missing 주입 1 | FAIL MAEXC 거절 0, 301/382 | PASS(기대 거절) 10, 최초 89/재시도 25/합 116 (273/41/322) |
+| 10 missing 주입 2 | FAIL MAEXC 거절 0, 296/377 | PASS 재시도 게시 10, 90/56/149 (204/75/285) |
+| 11 RigRoot | - | EXPECTED-REJECT 1.3/1.1 |
+
+합계(두 실행 동일): PASS 18, FAIL 2, CRASH 0, EXPECTED-REJECT 1, REJECTED 0, SKINSTALE(checked) 0, 게시 후 미검사 0. 완료 조건 4(비정상 종료 0, SKINSTALE 0)는 충족한다. 표의 FAIL 2건은 Xbot 09/10뿐이다. 시간은 run2가 run1보다 대체로 1.3~2배 느리다(같은 기기, 원인 미조사). uncapped 값은 두 실행에서 전 칸 같았다.
+
+발견:
+- Xbot 09/10: `MAEXC MI4h1 transformed selection mismatch`. `-skeletal-union-checks 1` 진단만 예외를 던지고 절단은 변경 없이 거절된다(exit 1). 주입 시나리오가 Xbot에서 성립하지 않는 것이며, 주입 없는 Xbot 칸은 전부 PASS다. 원인은 미조사.
+- CesiumMan 09/10: 앞서 확인했듯 0,0.95,0 평면과 missing 2, union-checks 강제 단일 P3 실제 Missing 조합에서 attempt 0의 평면이 형제 평면으로 바뀐 경로가 있다. 이번 행렬의 09/10은 P13 제외 후 P17 재시도(attempt 1)로 09는 Missing 거절, 10은 게시.
+- uncapped 합계는 로그의 `MI3e` 루프 segs 합과 같다(03: 1+27+4+1+1+8+1+1=44).
+
+### Torso uncapped (D5 결정 재료)
+
+- 구멍의 위치: CesiumMan 03·04는 `MASEL`에서 P 하나(P3, P7)만 남고 `MI4d2 loop=4294967295`(P의 루프를 못 찾음)이며 `MI3e` 루프 8개·14개가 전부 drop, `caps=0`이다. 즉 절단 평면 자체에 캡이 하나도 생기지 않았다(평면 y=0.95가 어깨·팔 높이라 몸통 링과 팔 부근 루프가 한꺼번에 열린다). 07/08(Cesium)은 P 루프 1개는 캡이 되고(`keep`), 나머지 소형 루프(6~11 segs)가 drop이다. 이 루프는 사각형 밖으로 제외된 다른 사지 표면이 평면에 잘린 단면이다. Xbot은 03 포함 전 칸 uncapped 0이다.
+- 팔 본 후보: 03에서 `before=3 after=1 rect=0 excluded={}`로, 교차 후보 3개 중 팔 본이 상위 P3의 자손이라 조상 중복 제거로 빠진다. 팔이 별도 P가 되지 않았으므로 D1/D2 가설(팔이 후보가 되어 구멍을 닫음)은 성립하지 않는다. 04는 팔 P7만 선택되고 P4/child5·child7은 rect 제외다.
+- 다중 on/off 비교(Release, `-skeletal-multi-cut 0`, 같은 인자): CesiumMan 03 uncapped 44(on 44), CesiumMan 02 uncapped 0(on 0), Xbot 03 uncapped 0(on 0). 세 칸 모두 선택 P가 하나라 다중 경로가 결과를 바꾸지 않았다. 옛 증상 17은 재현되지 않았다(평면·자세가 다름).
+- 선택지(결정 아님):
+  - (a) uncapped>0 결과를 게시하지 않고 거절: 이번 행렬에서 CesiumMan 03, 04, 07(3요청), 08(3요청), 10이 거절로 바뀐다(09는 이미 거절). 07/08은 첫 요청이 거절되면 이후 요청의 상태가 달라지므로 그 뒤 결과는 미측정이다. Xbot 칸은 영향 없다.
+  - (b) 게시 유지(구멍 허용): 현재 측정 그대로다. 위 칸에서 최대 61 segs의 열린 경계가 남는다(03·04는 평면 캡 전부 없음, 07/08은 소형 부수 루프).
+- 결정: 사용자(MA-6 전).
