@@ -24,6 +24,7 @@ namespace Viewer
         uint64_t RevisionId = 0;    // Published면 A의 새 revision, 아니면 입력 revision
         CutResultStatus Status = CutResultStatus::NoSplit;
         uint32_t Error = 0;
+        uint32_t Uncapped = 0; // 해당 작업에서 이미 계산한 열린 경계 수를 진단에 보존한다.
         const char* Reason = nullptr;   // Failed일 때 정적 문자열 이유
         double GpuMs = 0;
         double ReadyMs = 0;

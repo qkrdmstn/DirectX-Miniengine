@@ -508,11 +508,18 @@ namespace Viewer
         }
 
         // 자기 몸인 분리 subtree는 제외하고 기존 패치의 live weight와 현재 팔레트를 진단한다.
-        void LogStaleSkin(const GameObject& owner, const SkeletalRigState& rig, uint64_t request)
+        void LogStaleSkin(const GameObject& owner, const SkeletalRigState& rig, uint64_t request,
+            uint32_t* staleCount = nullptr, bool* checked = nullptr)
         {
             // quiet 실행에서는 CPU 사본이나 팔레트를 읽지 않고 로그도 남기지 않는다.
             if (CutPerf::Quiet())
                 return;
+
+            // 검사 불가를 실제 stale 0건과 구분하도록 호출자의 집계를 초기화한다.
+            if (staleCount) *staleCount = 0;
+            if (checked) *checked = false;
+            bool anyChecked = false;
+            bool allChecked = true;
 
             // 패치가 공유하는 모델과 본 계층을 조회한다.
             const auto& pose = *owner.GetModelInstance();
@@ -581,6 +588,8 @@ namespace Viewer
                 // CPU 사본이 불완전하거나 배치가 잘못되면 이 패치의 집계를 건너뛴다.
                 if (cpu.empty() || !valid)
                 {
+                    // 불완전한 CPU 자료는 검사 성공으로 집계하지 않는다.
+                    allChecked = false;
                     PatchLog("SKINSTALE patch=%llu cut=%llu cpu=%s skippedInactive=0 skippedSourceFrozen=0\n",
                         component->GetId(), request, cpuStatus);
                     continue;
@@ -651,6 +660,11 @@ namespace Viewer
                         count += stale;
                     }
 
+                // 기존 검사 결과를 합산하고 팔레트 불량도 검사 불가로 표시한다.
+                if (staleCount) *staleCount += count;
+                anyChecked = true;
+                allChecked &= paletteFinite;
+
                 // 검증된 CPU 사본의 집계 결과에서 본을 NodeId로 식별한다.
                 std::string names;
                 for (uint32_t bone : bones)
@@ -659,6 +673,9 @@ namespace Viewer
                     component->GetId(), request, count, maximum, names.empty() ? "none" : names.c_str(),
                     cpuStatus, unsigned(excluded), unsigned(paletteFinite));
             }
+
+            // 실제 검사한 패치가 있고 모든 검사 자료가 유효할 때만 검사 완료로 집계한다.
+            if (checked) *checked = anyChecked && allChecked;
         }
 
         // -topology-island-viz 옵션을 한 번만 읽어 켜짐 여부를 돌려준다.
@@ -2543,7 +2560,15 @@ namespace Viewer
             m_Retry = {};
             m_Retry.Constraints = constraints;
             m_Retry.StartedMs = TopologyNowMs();
+
+            // quiet에서는 로그 번호를 계산하지 않고 재시도에는 같은 번호를 이어 쓴다.
+            if (!CutPerf::Quiet())
+            {
+                static uint64_t nextIndex = 0;
+                m_Retry.Index = ++nextIndex;
+            }
         }
+
         m_Retry.Restarting = false;
         m_Retry.Plane = requestedPlane;
 
@@ -2775,6 +2800,13 @@ namespace Viewer
                 return;
             }
 
+            // 선택된 대상이 있으면 compute 거절에도 모델 이름을 보존한다.
+            if (!CutPerf::Quiet() && target)
+                std::snprintf(m_Retry.Model, sizeof(m_Retry.Model), "%s", target->GetName().c_str());
+
+            // 반환과 진단 예외 전에 최종 선택 거절을 한 번 기록한다.
+            StoreRejectionReason(!target || !mesh ? "no skin target" : "compute pose disabled");
+
             // 일반 요청의 기존 선택 거절과 진단 동작을 유지한다.
             PatchLog("Skeletal patch rejected: %s\n", !target ? "no skin target" : "compute pose disabled");
             if (diagnostic) throw std::runtime_error("Skeletal patch diagnostic target rejected");
@@ -2811,6 +2843,11 @@ namespace Viewer
             }
         }
 
+        // 로그용 모델 이름은 고정 버퍼로 보관해 재시도 복사에 할당을 추가하지 않는다.
+        if (!CutPerf::Quiet())
+            std::snprintf(m_Retry.Model, sizeof(m_Retry.Model), "%s", target->GetName().c_str());
+
+        // 기존 pose 유효성 검사를 유지하고 거절 시에도 선택된 모델 이름을 남긴다.
         if ((!constrained && !influence && selected.NodeId == UINT32_MAX) || !target->GetModelInstance()->HasValidPose()
             || mesh->GetDeformBinding().Pose != PoseMode::FollowModel)
         {
@@ -2820,6 +2857,9 @@ namespace Viewer
                 rejectConstraints("constrained pose unavailable");
                 return;
             }
+
+            // 반환과 진단 예외가 같은 최종 pose 거절 로그를 사용한다.
+            StoreRejectionReason("no current skin joint pose");
 
             // 기본 요청의 기존 pose 거절과 진단 동작을 유지한다.
             PatchLog("Skeletal patch rejected: no current skin joint pose (frozen or invalid input)\n");
@@ -2971,6 +3011,8 @@ namespace Viewer
         {
             if (!physics->IsSimulationEnabled())
             {
+                // 물리 비활성 거절도 완료 대기 없이 최종 상태를 남긴다.
+                StoreRejectionReason("physics off");
                 PatchLog("SP7b rejected: physics off\n");
                 return;
             }
@@ -2999,6 +3041,8 @@ namespace Viewer
                         const auto incoming = skeletal.FindIncomingJoint(target->GetId(), root);
                         if (incoming.Status != IncomingJointStatus::Ok)
                         {
+                            // 후속 root의 incoming 실패도 최초 root와 같은 최종 거절로 기록한다.
+                            StoreRejectionReason("Incoming not OK");
                             PatchLog("SP7b rejected: incoming=%u (NoBody=1 RigRoot=2 AlreadyBroken=3 NotRegistered=4)\n", unsigned(incoming.Status));
                             m_MultiBreaks.clear();
                             return;
@@ -3355,6 +3399,7 @@ namespace Viewer
         if (!SceneTransform::TryFromAffine(mesh->GetWorldTransform(target->GetTransform()), m_World))
             throw std::runtime_error("Skeletal patch source world is not TRS");
         m_ModelName = target->GetName();
+
         m_Name = m_ModelName + "_SkeletalPatch";
         m_Diagnostic = diagnostic;
         m_Plane = plane;
@@ -4844,6 +4889,16 @@ namespace Viewer
             m_Retry.Attempt = 1;
             m_Retry.RetryStartedMs = TopologyNowMs();
             m_Retry.Logged = false;
+
+            // 재요청 전 Stale 거절에도 첫 시도의 측정값을 잘못 기록하지 않게 비운다.
+            if (!CutPerf::Quiet())
+            {
+                m_Retry.Cut = 0;
+                m_Retry.Uncapped = m_Retry.SkinStale = 0;
+                m_Retry.UncappedKnown = m_Retry.SkinChecked = false;
+            }
+
+            // 기존 대상과 revision 검증으로 재시도 가능 여부를 결정한다.
             const auto* owner = scene.FindObject(m_Retry.Constraints.Owner);
             const auto* source = owner ? owner->FindMeshComponent(m_Retry.Constraints.Component) : nullptr;
             if (!source || source->GetGeometry() != m_Retry.Revision
@@ -4986,6 +5041,9 @@ namespace Viewer
 
             // 요청 ID를 초기화하기 전에 게시 진단에 사용할 값을 보존한다.
             const uint64_t publishedRequest = m_RequestId;
+
+            // 기존 SKINSTALE cut 번호와 상태 로그의 요청 번호를 연결한다.
+            if (!CutPerf::Quiet()) m_Retry.Cut = publishedRequest;
             m_LastBreakStatus = status;
             m_RequestId = 0;
 
@@ -5046,7 +5104,7 @@ namespace Viewer
                     auto& context = GraphicsContext::Begin(L"Publish attached skeletal pieces");
                     scene.PrepareMeshes(context);
                     context.Finish();
-                    LogStaleSkin(*owner, state, publishedRequest);
+                    LogStaleSkin(*owner, state, publishedRequest, &m_Retry.SkinStale, &m_Retry.SkinChecked);
                     CutPerf::Mark("published");
                     m_Retry.Outcome = "Published";
 
@@ -5133,8 +5191,8 @@ namespace Viewer
                 PatchLog("Skeletal patch static placement PASS: no dynamic bodies, offset and gap preserved\n");
             result = m_Result;
 
-            // 재시도가 완료된 경우 실제 게시 성공 또는 실패 종류와 시간을 기록한다.
-            if (m_Retry.Attempt && !m_Retry.Logged) LogMultiRetry(m_Retry.Outcome);
+            // 최초 성공도 포함해 최종 결과를 한 번 기록하고 기존 재시도 시간을 재사용한다.
+            if (!CutPerf::Quiet() && !m_Retry.Logged) LogMultiRetry(m_Retry.Outcome);
 
             // 완료 반환 전에 요청 전용 상태를 초기화한다.
             m_Completed = false;
@@ -6169,6 +6227,13 @@ namespace Viewer
         if (!m_CopyOwner || result.Owner != m_CopyOwner) return false;
         if (!m_CutInFlight) return true;
 
+        // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
+        if (!CutPerf::Quiet())
+        {
+            m_Retry.Uncapped = result.Uncapped;
+            m_Retry.UncappedKnown = true;
+        }
+
         // 절단기가 직접 잰 GPU 구간(ms)과 요청부터 결과까지의 벽시계를 함께 남긴다.
         CutPerf::Mark("cut-result-received");
         CutPerf::Log("CUTTER id=%u gpu_ms=%.6f ready_ms=%.3f clip=%.6f boundary=%.6f cap=%.6f finalize=%.6f loops=%u status=%u\n",
@@ -6376,6 +6441,25 @@ namespace Viewer
         LogMultiRetry(failure);
     }
 
+    // MA 입력 진단을 기존 SP6 경로로 전달하고 로그 실패를 실행 경로에서 격리한다.
+    void SkeletalPatchCopy::LogDiagnostic(const char* format, ...) noexcept
+    {
+        // quiet에서는 포맷과 출력 모두 생략한다.
+        if (CutPerf::Quiet()) return;
+
+        // 기존 writer가 파일과 debugger에 같은 문자열을 쓰도록 전달한다.
+        char line[1024];
+        va_list args;
+        va_start(args, format);
+        vsnprintf(line, sizeof(line), format, args);
+        va_end(args);
+        WritePatchLogSafely([&]()
+        {
+            // 문자열 생성 예외도 안전 로그 경계 안에서 처리한다.
+            return std::string(line);
+        });
+    }
+
     // 로그의 quiet 설정과 독립적으로 최종 실패 종류와 재시도 여부를 값으로 보관한다.
     void SkeletalPatchCopy::StoreRejectionReason(const char* failure)
     {
@@ -6386,6 +6470,9 @@ namespace Viewer
         m_LastRejectionReason = failure;
         if (m_Retry.Attempt) m_LastRejectionReason += " (after retry)";
 
+        // 조기 반환하는 거절도 완료 대기 없이 원래 사유로 한 번 기록한다.
+        if (!CutPerf::Quiet()) LogMultiRetry(failure);
+
         // HUD에 저장한 최종 문자열을 기존 PatchLog 파일에도 남긴다.
         PatchLog("MAHUD reason=%s\n", m_LastRejectionReason.c_str());
     }
@@ -6393,6 +6480,9 @@ namespace Viewer
     // 실패와 실제 게시 결과의 벽시계 시간 및 재시도 여부를 파일 로그에 기록한다.
     void SkeletalPatchCopy::LogMultiRetry(const char* failure)
     {
+        // 거절 시점과 완료 반환이 같은 시도를 두 번 기록하지 않게 한다.
+        if (m_Retry.Logged) return;
+
         // quiet에서는 문자열과 시간 집계를 생략하고 완료 중복 기록만 막는다.
         m_Retry.Logged = !m_Retry.Scheduled;
         WritePatchLogSafely([&]()
@@ -6405,6 +6495,21 @@ namespace Viewer
             std::ostringstream line;
             line << "MAREJ kind=" << failure << " retry=" << (m_Retry.Scheduled || m_Retry.Attempt != 0)
                 << " attempt=" << m_Retry.Attempt << " first_ms=" << first
+                << " retry_ms=" << retry << " total_ms=" << now - m_Retry.StartedMs << '\n';
+
+            // 각 줄에 기존 writer의 버퍼를 따로 사용해 상태 줄이 앞선 로그에 잘리지 않게 한다.
+            PatchLog("%s", line.str().c_str());
+            line.str("");
+            line.clear();
+
+            // 같은 끝점과 집계로 각 시도의 게시·거절 상태를 한 줄로 남긴다.
+            line << "MASTAT request=" << m_Retry.Index << " cut=" << m_Retry.Cut
+                << " model=\"" << (m_Retry.Model[0] ? m_Retry.Model : "unknown") << "\""
+                << " attempt=" << m_Retry.Attempt
+                << " outcome=" << (std::strcmp(failure, "Published") == 0 ? "published" : "rejected")
+                << " reason=\"" << failure << "\" uncapped=" << m_Retry.Uncapped
+                << " uncapped_known=" << m_Retry.UncappedKnown << " SKINSTALE=" << m_Retry.SkinStale
+                << " skin_checked=" << m_Retry.SkinChecked << " first_ms=" << first
                 << " retry_ms=" << retry << " total_ms=" << now - m_Retry.StartedMs << '\n';
             return line.str();
         });
@@ -6515,6 +6620,9 @@ namespace Viewer
         }
         CutPerf::Mark("break-result");
         const uint64_t publishedRequest = m_RequestId;
+
+        // 다중 게시도 기존 SKINSTALE cut 번호를 상태 로그에 보존한다.
+        if (!CutPerf::Quiet()) m_Retry.Cut = publishedRequest;
         m_RequestId = 0;
         const bool applied = statuses.size() == m_MultiBreaks.size()
             && std::all_of(statuses.begin(), statuses.end(), [](BreakStatus status)
@@ -6585,7 +6693,7 @@ namespace Viewer
         SkeletalRigState state;
         auto& skeletal = m_Physics->GetSkeletalPhysics();
         skeletal.ReadDiagnosticState(m_Break.Owner, state);
-        LogStaleSkin(*owner, state, publishedRequest);
+        LogStaleSkin(*owner, state, publishedRequest, &m_Retry.SkinStale, &m_Retry.SkinChecked);
         size_t constraints = 0;
         for (uint32_t joint = 0; joint < state.Joints.size(); ++joint)
         {
@@ -7015,6 +7123,9 @@ namespace Viewer
             auto& context = GraphicsContext::Begin(L"Prepare separated skeletal patch B");
             piece->Update(context, *owner->GetModelInstance(), owner->GetTransform());
             context.Finish();
+
+            // offset 진단의 실제 게시 성공도 최종 상태 로그에만 반영한다.
+            if (!CutPerf::Quiet()) m_Retry.Outcome = "Published";
 
             // 성공 게시로 HUD 사유를 비운 사실을 파일 로그에도 남긴다.
             m_LastRejectionReason.clear();

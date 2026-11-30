@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b 상태 계측(MASTAT) 완료(2026-11-30), MA-5c~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -91,6 +91,8 @@ struct MultiRetryState
 진단 로그:
 - `MASEL`: 필터 전·후 후보와 제외 사유별 개수
 - `MAREJ`: 실패 종류, 재시도 여부, 최초·재시도·합계 시간
+- `MAPLANE` 및 MA 평면 인자 거절: 기존 디버그 출력과 SP6 파일 로그(`%TEMP%\SP6-SkeletalPatchChecks.log`)에 함께 기록
+- `MASTAT`: 시도별 요청 번호(request)·물리 cut 번호(cut, 제출 전 0), 모델, attempt(0/1), 게시/거절 및 사유, uncapped·uncapped_known, SKINSTALE(활성 패치의 분리 본 live weight 정점 수 합계)·skin_checked, 최초·재시도·합계 ms. 검사 불가/게시 전에는 skin_checked=0이며 SKINSTALE=0만으로 통과를 뜻하지 않는다.
 
 `-cut-perf-quiet 1`에서는 로그용 계산도 하지 않는다.
 

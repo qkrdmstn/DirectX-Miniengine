@@ -538,7 +538,7 @@ void ModelViewer::Startup( void )
     }
     catch (const std::exception& error)
     {
-        Utility::Printf("MA plane rejected: %s\n", error.what());
+        Viewer::SkeletalPatchCopy::LogDiagnostic("MA plane rejected: %s\n", error.what());
         m_MAArgumentsFailed = true;
         m_SkeletalDemoFailed = true;
         return;
@@ -1579,19 +1579,21 @@ void ModelViewer::Update( float deltaT )
                     // 모델 공간 평면 생성 실패도 기존 시연 종료 경로로 전달한다.
                     if (!m_MAPlane.Build(object->GetTransform().ToAffine(), plane))
                     {
-                        Utility::Printf("MA plane rejected: invalid owner transform or rectangle\n");
+                        Viewer::SkeletalPatchCopy::LogDiagnostic("MA plane rejected: invalid owner transform or rectangle\n");
                         m_SkeletalDemoFailed = true;
                         break;
                     }
 
-                    // 정규화 모델 법선과 최종 월드 평면 및 실제 요청 프레임을 기록한다.
-                    char line[512];
-                    std::snprintf(line, sizeof(line), "MAPLANE center=(%.9g,%.9g,%.9g) normal=(%.9g,%.9g,%.9g) half=(%.9g,%.9g) world=(%.9g,%.9g,%.9g,%.9g) frame=%u\n",
-                        float(m_MAPlane.Center.GetX()), float(m_MAPlane.Center.GetY()), float(m_MAPlane.Center.GetZ()),
-                        float(m_MAPlane.Normal.GetX()), float(m_MAPlane.Normal.GetY()), float(m_MAPlane.Normal.GetZ()),
-                        m_MAPlane.HalfWidth, m_MAPlane.HalfHeight, float(plane.WorldPlane.GetX()),
-                        float(plane.WorldPlane.GetY()), float(plane.WorldPlane.GetZ()), float(plane.WorldPlane.GetW()), m_QueryFrame);
-                    Utility::Print(line);
+                    // quiet에서는 평면 로그의 인자 준비도 생략한다.
+                    if (!Viewer::CutPerf::Quiet())
+                    {
+                        // 정규화 모델 법선과 최종 월드 평면 및 실제 요청 프레임을 기록한다.
+                        Viewer::SkeletalPatchCopy::LogDiagnostic("MAPLANE center=(%.9g,%.9g,%.9g) normal=(%.9g,%.9g,%.9g) half=(%.9g,%.9g) world=(%.9g,%.9g,%.9g,%.9g) frame=%u\n",
+                            float(m_MAPlane.Center.GetX()), float(m_MAPlane.Center.GetY()), float(m_MAPlane.Center.GetZ()),
+                            float(m_MAPlane.Normal.GetX()), float(m_MAPlane.Normal.GetY()), float(m_MAPlane.Normal.GetZ()),
+                            m_MAPlane.HalfWidth, m_MAPlane.HalfHeight, float(plane.WorldPlane.GetX()),
+                            float(plane.WorldPlane.GetY()), float(plane.WorldPlane.GetZ()), float(plane.WorldPlane.GetW()), m_QueryFrame);
+                    }
                 }
                 else if (CommandLineArgs::GetString(L"skeletal-break-demo-bone", boneValue) || m_DemoCut == L"auto")
                 {

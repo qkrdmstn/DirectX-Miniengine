@@ -172,6 +172,8 @@ namespace Viewer
     class SkeletalPatchCopy
     {
     public:
+        // MA 시작 인자와 평면 진단도 기존 SP6 파일·디버그 출력 경로를 사용한다.
+        static void LogDiagnostic(const char* format, ...) noexcept;
         // RS 자식 설치 때 부모 요청 이후의 분리 이력을 반영하고 진단한다.
         void ApplyRecutDetachHistory(Scene& scene, GameObject& owner, MeshComponent& child, const SkeletalRigState& rig);
         // 새 C의 Static 후보 조회 전에 이전 작업과 owner를 공통 삭제 경로로 정리한다.
@@ -357,6 +359,10 @@ namespace Viewer
             PhysicsSystem* Physics = nullptr;
             double StartedMs = 0, FirstMs = 0, RetryStartedMs = 0;
             bool Logged = false;
+            uint64_t Index = 0, Cut = 0; // quiet가 아닐 때만 갱신하는 요청·물리 cut 번호다.
+            uint32_t Uncapped = 0, SkinStale = 0;
+            bool UncappedKnown = false, SkinChecked = false;
+            char Model[128] = {}; // 로그용 이름 복사 때문에 재시도에 새 할당을 추가하지 않는다.
             const char* Outcome = "PublishFailed"; // 실제 게시 지점에서만 성공으로 바꾼다.
         };
         MultiRetryState m_Retry;
