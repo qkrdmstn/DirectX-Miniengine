@@ -43,8 +43,8 @@
 | [NdcAnimSwitchRepro.md](GPU/NdcAnimSwitchRepro.md) | Xbot 클립 전환·패치 고정 및 CesiumMan 사선 절단·개선 방안 2 비교 녹화 | 완료 — 기준 `1ec89f9f` 위 tilt·원인 조사(미커밋); 45도 열린 패치 캡은 미해결; `5672bb44` 위 35% 본 위치 옵션·LW 0/2 비교 추가(미커밋), 검증은 본문 참고 |
 | [PatchAnimFollow.md](GPU/PatchAnimFollow.md) | 몸통 쪽 A 조각이 끊은 본의 키네마틱 애니메이션을 따르기: 고정 joint를 애니메이션 포즈로, rim·cap은 끝점 스키닝 | 완료 — AF-1~6 구현·기본값 1(2026-11-23) |
 | [PatchLengthWeights.md](GPU/PatchLengthWeights.md) | A 조각 가중치를 남은 본 길이 비율로 재분배: 자손 0·P×r_P 옵션, 경계 유지, bind 재계산, LW-1~4 | 진행 중 (2026-11-25, LW-1~4·84a41849 cap 법선 병합 미커밋, Release·회귀 0/2 PASS, 기본 0) |
-| [PatchLengthWeightsOnly.md](GPU/PatchLengthWeightsOnly.md) | 패치 애니메이션을 개선 방안 2(LW 모드 2) 하나로 정리: LB·LW 옵션 제거, WO-1~2 | 설계안 (2026-11-30, 기준 `d6611ae7`) |
-| [PatchLengthBlend.md](GPU/PatchLengthBlend.md) | 본 팔레트의 따르기·고정 혼합: 남은 길이 비율, snapshot 승계 | 진행 중 (2026-11-25, LB-1 `b1c00fda`·LB-2 완료·리뷰 진단 보완 미커밋, Release·회귀 LB 0/1·follow 0 PASS, 기본 0) |
+| [PatchLengthWeightsOnly.md](GPU/PatchLengthWeightsOnly.md) | 패치 애니메이션을 개선 방안 2(LW 모드 2) 하나로 정리: LB·LW 옵션 제거, WO-1~2 | 진행 중 — WO-1 완료, WO-2 미진행 |
+| [PatchLengthBlend.md](GPU/PatchLengthBlend.md) | 본 팔레트의 따르기·고정 혼합: 남은 길이 비율, snapshot 승계 | 폐기 (WO-1, 2026-11-30, 개선 방안 2만 남김) |
 | [PatchStaleFrozenJoints.md](GPU/PatchStaleFrozenJoints.md) | 연속 절단 뒤 기존 패치가 새로 분리된 본을 따라 늘어나는 문제: owner별 분리 이력을 게시 때 모든 활성 패치에 고정으로 적용 | 진행 중 — ST-1~ST-4 구현·검증 완료 (ST-1 89e1ff81, ST-2 007c9306, ST-3 2411cd56, ST-4 3575718b); 사용자 육안 확인 완료(완료 조건 6, 2026-11-27); 미완료: 전체 모델·본 단일 절단 회귀(완료 조건 5) |
 | [PatchPrefixScan.md](GPU/PatchPrefixScan.md) | 패치 추출 병렬 block scan과 Mode 2 scatter의 블록 offset 적용(CP-5 Mode 7 제거) | 완료 — PF-1 2aaef989, PF-2 재측정 통과(Xbot Mode 1 4411→19 µs) (2026-11-19); CP-5 Mode 7 제거 a23fe252 |
 | [PerfBaseline.md](GPU/PerfBaseline.md) | per-vertex 추출·compacted IB 변경 전 절단 GPU/CPU·메모리 및 렌더 측정 | 측정 기록 — 기준 `5f360fa7`, 임시 계측 패치 보관·코드 원복 (2026-11-20) |

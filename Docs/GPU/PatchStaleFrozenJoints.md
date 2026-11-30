@@ -38,7 +38,7 @@ D3. 고정 값 (기존 패치 기준으로 다시 계산한다. 새 A 패치 값
 - `D(t) = G_attach(t) · inverse(AttachAtCut)`. 여기서 `G_attach`와 `AttachAtCut`은 기존 패치의 것이다.
 - `JointsAtCut[k] = inverse(D(t_s)) · J_s[k]`.
 - AF가 켜진 패치면 `AnimOffset[k] = inverse(C(t_s) · A_k(t_s)) · J_s[k]`. 이 식은 신규 고정 slot에만 적용하고, 기존 `AnimFollow` 자격과 offset은 보존한다. `FillAnimFollow`는 다시 부르지 않는다.
-- `LengthBlendRatio[k]`: 이번 이력 root의 표(root=r_P, 자손=0, 나머지=1)를 신규 고정 slot에만 쓰고, 기존 값은 보존한다.
+- `LengthBlendRatio[k]` 갱신 규칙은 WO-1에서 제거했다([PatchLengthWeightsOnly.md](PatchLengthWeightsOnly.md)).
 - t_s와 게시 사이(약 6프레임)에 생기는 전환 점프는 허용한다. 새 A 패치도 같은 t_s 값으로 시작하므로 두 패치는 서로 맞는다.
 
 D4. 갱신은 활성 publication의 snapshot 배열만 바꾼다. 다음 `MeshComponent::Update`가 그 snapshot으로 팔레트를 만들어 반영한다. geometry·skin VB는 다시 만들지 않는다.

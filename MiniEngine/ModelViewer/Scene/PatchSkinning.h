@@ -55,7 +55,6 @@ namespace Viewer
         bool SkinningAllowed = true;
         bool AnimFollow = false;                // 몸통 쪽 조각이 고정 joint의 애니메이션을 따를 수 있는지(AF-2a).
         std::vector<Math::Matrix4> AnimOffset;  // 고정 joint k의 O_k(AF-2a). 고정이 아닌 joint는 항등이다.
-        std::vector<float> LengthBlendRatio;    // LB: A 팔레트별 P=r_P, 자손=0, 나머지=1. 재절단은 값 복사로 승계한다.
     };
 
     // 렌더 연결 전까지 조각의 skin 입력과 section별 유효 정점 범위를 함께 보관한다.
@@ -114,9 +113,6 @@ namespace Viewer
     // -patch-length-weights 옵션을 최초 호출에서 한 번만 읽어 반환한다(0 끔, 1 자손만, 2 자손+P 비율).
     int PatchLengthWeightsMode();
 
-    // -patch-length-blend 옵션(기본 0)을 한 번 읽고 LW와의 동시 사용을 거부한다.
-    bool PatchLengthBlendEnabled();
-
     // 잘린 본 P_i의 선택 선분 snapshot이다(NodeId는 유효 부모, 교점과 joint 위치는 월드 공간).
     struct RemainLengthCut
     {
@@ -152,11 +148,6 @@ namespace Viewer
     void BuildPatchPalette(const PatchSkinSnapshot& snapshot, const Joint* currentJoints,
         const Math::Matrix4* currentNodes, std::vector<Joint>& out,
         const Joint* animJoints = nullptr, const Math::Matrix4* animNodes = nullptr, bool animFollow = false);
-
-    // LB 위치·법선 식과 절단 시점 항등성, 행렬식 및 법선 유효성을 CPU에서 검사한다.
-    std::string CheckLengthBlendPalette(const PatchSkinSnapshot& snapshot, const std::vector<Joint>& palette,
-        const Math::Matrix4* nodes, const Joint* animJoints, const Math::Matrix4* animNodes,
-        const char* side, int frame);
 
     // 원본 revision과 추출 출처를 이용해 조각의 skin VB를 만들고 GPU 완료 후 반환한다.
     // lengthTable이 있으면 lengthMeshes(piece.Meshes 번호, A 조각 section의 SourceMesh)에 속한 mesh의 복사 정점만

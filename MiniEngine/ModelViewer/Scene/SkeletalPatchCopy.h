@@ -289,7 +289,6 @@ namespace Viewer
             uint32_t RootNode = UINT32_MAX;
             std::vector<Joint> Palette, AnimPalette;
             std::vector<Math::Matrix4> Nodes, AnimNodes;
-            std::vector<float> LengthRatio;
         };
         DetachRecord m_PendingDetach;
         std::vector<uint32_t> m_PendingDetachRoots;

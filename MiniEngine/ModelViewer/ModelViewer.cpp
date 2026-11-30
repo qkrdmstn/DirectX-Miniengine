@@ -404,9 +404,6 @@ void ModelViewer::Startup( void )
     if (CommandLineArgs::GetInteger(L"vsync", vsync))
         Display::SetVSyncEnabled(vsync != 0);
 
-    // 렌더 준비 전에 길이 혼합 옵션과 LW 동시 사용 오류를 검증한다.
-    Viewer::PatchLengthBlendEnabled();
-
     // 후속 본을 한 번 읽어 두 번째 절단 뒤 매 프레임 옵션 조회를 피한다.
     CommandLineArgs::GetString(L"cut-perf-second-bone", m_CutPerfSecondBone);
     CommandLineArgs::GetString(L"cut-perf-third-bone", m_CutPerfThirdBone);

@@ -1631,7 +1631,6 @@ namespace Viewer
                 scalar(snapshot.SkinningAllowed);
                 scalar(snapshot.AnimFollow);
                 array(snapshot.AnimOffset);
-                array(snapshot.LengthBlendRatio);
             }
         }
 
@@ -1647,7 +1646,6 @@ namespace Viewer
             joints(record.AnimPalette);
             array(record.Nodes);
             array(record.AnimNodes);
-            array(record.LengthRatio);
         }
         return bytes;
     }
@@ -1804,7 +1802,7 @@ namespace Viewer
                 return std::acos(cosine) * 57.29578f;
             };
 
-            // 절단 시점과 실제 현재 법선을 사용한다. LB 위치 행렬은 역전치하지 않는다.
+            // 절단 시점의 역전치와 실제 현재 법선 팔레트를 각각 사용한다.
             std::vector<XMMATRIX> cutNormals, nowNormals;
             for (const auto& joint : skin.Snapshot.JointsAtCut)
                 cutNormals.push_back(normalOf(joint.posXform));
@@ -3021,7 +3019,7 @@ namespace Viewer
             // 비교 데모는 모드 0도 같은 LW 계산으로 비율을 기록하고, 재분배는 기존 옵션을 따른다.
             uint32_t lengthDemo = 0;
             CommandLineArgs::GetInteger(L"skeletal-break-demo", lengthDemo);
-            if (!boneCut && (PatchLengthWeightsMode() || PatchLengthBlendEnabled() || lengthDemo || m_PendingDetach.RootNode != UINT32_MAX)
+            if (!boneCut && (PatchLengthWeightsMode() || lengthDemo || m_PendingDetach.RootNode != UINT32_MAX)
                 && m_RemainLengthTables.size() == m_SkinSnapshots.size())
             {
                 // 절단 시점 pose의 월드 joint 위치를 구한다(snapshot의 JointsAtCut과 같은 pose).
@@ -3069,30 +3067,7 @@ namespace Viewer
                 }
                 auto lengthTable = BuildRemainLengthTable(cuts, positions, jointNodes, groups.NodeGroups);
 
-                // 옵션과 무관하게 이번 root의 원래 길이 비율을 이력 입력에 남긴다.
-                m_PendingDetach.LengthRatio = lengthTable.Ratio;
-
-                // LB는 원래 비율 표를 snapshot에 보관하고 LW 모드 0·1의 P=1 처리는 별도로 유지한다.
-                if (PatchLengthBlendEnabled())
-                {
-                    m_SkinSnapshots[0].LengthBlendRatio = lengthTable.Ratio;
-
-                    // 절단 요청 시점의 실제 입력으로 혼합 팔레트 항등성을 검사한다.
-                    std::vector<Joint> palette;
-                    BuildPatchPalette(m_SkinSnapshots[0], joints, nodes, palette,
-                        mesh->GetPreparedAnimJoints(), mesh->GetPreparedAnimNodes(), PatchAnimFollowEnabled());
-                    PatchLog("%s", CheckLengthBlendPalette(m_SkinSnapshots[0], palette, nodes,
-                        mesh->GetPreparedAnimJoints(), mesh->GetPreparedAnimNodes(), "A", -1).c_str());
-
-                    // 합성 C≠I 입력에서도 부착 노드의 C와 D를 중복 적용하지 않는지 검사한다.
-                    std::vector<Matrix4> movedNodes(nodes, nodes + parents.size());
-                    movedNodes[m_SkinSnapshots[0].AttachNode] = Matrix4(Math::AffineTransform(
-                        Math::Matrix3(Math::kIdentity), Math::Vector3(0.25f, -0.5f, 0.75f))) * movedNodes[m_SkinSnapshots[0].AttachNode];
-                    BuildPatchPalette(m_SkinSnapshots[0], joints, movedNodes.data(), palette,
-                        mesh->GetPreparedAnimJoints(), mesh->GetPreparedAnimNodes(), PatchAnimFollowEnabled());
-                    PatchLog("%s", CheckLengthBlendPalette(m_SkinSnapshots[0], palette, movedNodes.data(),
-                        mesh->GetPreparedAnimJoints(), mesh->GetPreparedAnimNodes(), "A-C!=I", -2).c_str());
-                }
+                // 모드 0·1은 기존대로 잘린 본 P의 비율을 1로 유지한다.
                 if (PatchLengthWeightsMode() != 2)
                     for (size_t k = 0; k < lengthTable.Ratio.size(); ++k)
                         if (lengthTable.CutRoot[k] >= 0 && !lengthTable.Descendant[k])
@@ -3134,23 +3109,6 @@ namespace Viewer
                     }
                     PatchLog("LW1 mode=%d P=%u child=%u r_P=%.4f segmentLen=%.4f descendantJoints=%zu\n",
                         PatchLengthWeightsMode(), cuts[i].NodeId, cuts[i].ChildNodeId, ratio, length, descendants.size());
-
-                    // 단일·다중·잎 본 모두 같은 로그를 쓰고 중복 section joint의 저장값도 확인한다.
-                    if (PatchLengthBlendEnabled())
-                    {
-                        uint32_t rootEntries = 0, mismatches = 0;
-                        const auto& ratios = m_SkinSnapshots[0].LengthBlendRatio;
-                        for (size_t k = 0; k < jointNodes.size(); ++k)
-                            if (jointNodes[k] == cuts[i].NodeId)
-                            {
-                                ++rootEntries;
-                                const float expected = table.Descendant[k] ? 0.0f : std::min(std::max(ratio, 0.0f), 1.0f);
-                                mismatches += ratios[k] != expected;
-                            }
-                        PatchLog("LB1 P=%u r_P=%.4f descendants=%u paletteEntries=%u duplicates=%u match=%s\n",
-                            cuts[i].NodeId, ratio, uint32_t(descendants.size()), rootEntries,
-                            rootEntries ? rootEntries - 1 : 0, !rootEntries ? "N/A" : mismatches ? "FAIL" : "PASS");
-                    }
 
                     if (!m_MultiPrepare && cuts[i].ChildNodeId != UINT32_MAX)
                     {
@@ -4475,9 +4433,6 @@ namespace Viewer
                 snapshot.JointsAtCut[k].nrmXform = Math::InverseTranspose(snapshot.JointsAtCut[k].posXform.Get3x3());
                 if (snapshot.AnimFollow)
                     snapshot.AnimOffset[k] = Math::Invert(correction * record.AnimPalette[k].posXform) * record.Palette[k].posXform;
-                if (snapshot.LengthBlendRatio.empty())
-                    snapshot.LengthBlendRatio.assign(count, 1.0f);
-                snapshot.LengthBlendRatio[k] = record.LengthRatio[k];
                 added.push_back(k);
             }
             if (added.empty())
