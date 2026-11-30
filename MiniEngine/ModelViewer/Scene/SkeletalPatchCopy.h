@@ -389,7 +389,9 @@ namespace Viewer
         std::vector<uint32_t> m_Removal;
         std::vector<NodeAttachment> m_Attachments;
         std::vector<uint32_t> m_BodySides{ 0, 1 }; // 기존 side 폴백용 몸체별 반공간이다.
-        bool m_ForcedSingle = false; // 제약 단일 P는 Missing loop도 게시 전 실패로 처리한다.
+        bool m_MASelectionUsed = false; // 미사용과 MA P=0을 구분한다.
+        uint32_t m_SelectionPCount = 0; // 게시용 중복 제거 집합의 실제 P 수다.
+        bool m_ForcedSingle = false; // MASEL 단일 P는 Missing loop도 게시 전 실패로 처리한다.
         bool m_OffsetCopy = false, m_DemoUnmask = false;
         uint32_t m_Demo = 0;
         bool m_DemoPublished = false;

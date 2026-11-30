@@ -111,6 +111,19 @@ namespace Viewer
     {
         uint32_t Parent, Child, ChildSide;
     };
+
+    // MASEL의 단일 후보를 그대로 강제 선택 입력으로 옮기고 빈 집합은 재선택하지 않는다.
+    inline bool TryBuildForcedSingleP(const std::vector<uint32_t>& roots,
+        const std::vector<uint32_t>& children, const std::vector<uint32_t>& childSides, ForcedSingleP& forced)
+    {
+        // 세 snapshot 배열이 단일 P를 함께 나타내는지 먼저 검사한다.
+        if (roots.size() != 1 || children.size() != 1 || childSides.size() != 1)
+            return false;
+
+        // 부모·자식·반공간은 legacy 선택 결과로 바꾸지 않는다.
+        forced = { roots[0], children[0], childSides[0] };
+        return true;
+    }
     struct SegmentJointSelection
     {
         uint32_t NodeId = UINT32_MAX;
@@ -303,12 +316,12 @@ namespace Viewer
         return false;
     }
 
-    // 유한 사각형·분리·제외 집합 검사를 통과한 최상위 P를 NodeId 순서로 반환한다.
+    // 유한 사각형·분리·제외 집합을 검사하고 MA 진단 옵션에서만 중첩 P를 보존한다.
     inline std::vector<CrossingJoint> SelectCrossingJoints(const std::vector<uint32_t>& parents,
         const std::vector<Math::Vector3>& positions, const std::vector<std::vector<uint32_t>>& palettes,
         const MeshCutting::CutPlaneData& plane, const std::vector<uint8_t>& influencing,
         const DetachedEdgeFn& isDetached = {}, CrossingSelectionDiagnostics* diagnostics = nullptr,
-        const std::set<uint32_t>& excludedParents = {})
+        const std::set<uint32_t>& excludedParents = {}, bool keepNested = false)
     {
         // 유한 선택기와 같은 유효 조상을 사용하며 잘못된 입력은 빈 집합으로 거절한다.
         using namespace Math;
@@ -381,7 +394,7 @@ namespace Viewer
                 covered = covered || candidates[ancestor].NodeId != UINT32_MAX;
                 ancestor = parents[ancestor];
             }
-            if (!covered)
+            if (keepNested || !covered)
                 result.push_back(candidate);
         }
 

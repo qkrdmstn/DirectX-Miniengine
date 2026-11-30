@@ -1,8 +1,8 @@
-상태: 진행 중 — CA-1 구현·Release 검증 기록(미커밋, base `909be0ff`, 2026-11-30)
+상태: 진행 중 — CA-1·CA-2 Release 검증 기록(CA-2 최종 재검증 base `ee357a06`, 2026-11-30)
 
-# 어떤 방향의 절단도 게시하기 — CA-1 근거
+# 어떤 방향의 절단도 게시하기 — CA-1·CA-2 근거
 
-[설계·단계·완료 조건](CutAnyDirection.md)의 CA-1 상세 기록이다. 후속 단계 완료를 뜻하지 않는다.
+[설계·단계·완료 조건](CutAnyDirection.md)의 CA-1·CA-2 상세 기록이다. 후속 단계 완료를 뜻하지 않는다.
 
 ## CA-1 구현·검증 (2026-11-30, 미커밋)
 
@@ -24,3 +24,116 @@
 ## MA 행렬 03 설계 검토 근거
 
 - 수용된 검토 메모의 t=0 계산에서 양팔 교점은 모두 사각형 안이다: Xbot (0.17,1.28,-0.01)/(-0.16,1.28,-0.04), CesiumMan (0.10,0.95,0.11)/(-0.16,0.95,-0.07). 이는 CA-1 실행 검증이나 요청 순간 posed bake를 대체하지 않는다.
+
+## CA-2 리뷰 수정 검증 (2026-11-30)
+
+- 수정: `SkeletalPatchCopy::Update`는 재준비가 `ReasonStored`를 설정했으면 구체적인 거절 사유를 유지한다. 준비 단계가 사유를 남기지 않은 경우에만 `RetryPrepareFailed`로 마무리한다.
+- `CheckLegacyMAComparison`은 다중 교차 사슬 `(0.8,-1,0)→(0.8,1,0)→(0,-1,0)`에서 legacy의 node=1/side=1과 MASEL 강제 단일 선택의 node=0/side=0 차이를 검증한다. 단일 교차 사슬에서는 node=0/side=0 동등성을 검증한다. legacy side는 `RequestBody`와 같은 부모 부호 규칙으로 계산한다.
+- Release CPU 테스트: build/run exit 0, **192 checks PASS**. 신규 ModelViewer Release 빌드 exit 0. 모든 빌드는 공통 `build.lock`으로 직렬화하고 TEMP 출력 경로를 사용했다. 빌드 전후 추적 파일 비교에서 빌드로 인한 변경은 없었다.
+- 기준 exe는 기존 CA-1 출력이 CA-2 빌드에 재사용되어 있어 `485aca98` 소스를 TEMP에 추출해 다시 빌드했다(exit 0). 기준 `SkeletalPatchCopy.cpp` blob은 `4b5989e620c44689cee3f8c150dcbe63ef2e73de`로 해당 커밋과 일치한다.
+- 신규 exe SHA256: `D6336C12C848B4561CB3EE0DB7BBA59828090C752B963FCEA51565F4517C1BA4`. 기준 exe: `625DBF358204AAEA186C5597E1115B4AC957519BD9DA5D2BCA33837B61FE2D4E`.
+- 동시 작업 중 HEAD가 `25755bcf`로 이동했지만 비교에는 위 두 exe를 고정했다. 동시 작업 파일은 수정하지 않았다.
+- 근거 루트: `%TEMP%\CA2-Review-Fixes`. `NewExe`, `BaselineExe`, `build.log`, `baseline-build.log`, `cpu-build.log`, `cpu-run.log`, `regressions.csv`, `All/summary.csv`, `Anywhere/summary.csv` 및 사례별 SP6 로그를 보존한다. 모든 GPU 실행의 작업 디렉터리는 `MiniEngine/ModelViewer`다.
+- 환경: Release/x64(솔루션 Windows), 등록 GPU/드라이버는 NVIDIA GeForce MX450/32.0.15.9186 및 Intel Iris Xe/27.20.100.9415이며 레지스트리에서 확인했다.
+
+### b. 회귀 8종 (이전 빌드 결과 — 아래 최종 재검증으로 대체)
+
+모든 실행은 `-debug 1`을 사용했다. **6 PASS / 2 FAIL**, SP6 로그의 D3D12 ERROR는 0이다. FAIL과 비정상 종료는 통과로 처리하지 않는다.
+
+| 실행 옵션 (`-debug 1` 공통) | 종료 코드 | 결과 |
+| --- | ---: | --- |
+| `-skeletal-patch-offset-copy 1 -skeletal-patch-checks 1` | 0 | PASS |
+| `-skeletal-patch-break-checks 1` | -1073740791 | FAIL: 후속 요청 MASEL P=0 거절 뒤 비정상 종료 |
+| `-skeletal-break-checks 1` | 0 | PASS |
+| `-skeletal-break-xbot 1` | 0 | PASS |
+| `-attached-recut-checks 1` | 0 | PASS |
+| `-rig-bone-cut-checks 1` | 1 | FAIL: P=0 거절 뒤 RBC D5·attachment·fall·joint·forced-failure 검사 실패, FAIL 표기 6개 |
+| `-skeletal-break-demo 2 -skeletal-break-demo-delay 2 -physics-query-exit 300` | 0 | PASS |
+| 직전 옵션 + `-skeletal-union-checks 1 -skeletal-multi-cut 1` | 0 | PASS |
+
+### d. CutVariety 전체
+
+`Run-CutVariety.ps1 -Set All`: **33사례/43요청, PASS 20 / REJECTED 23 / CRASH 0 / DIAG-MISSING 0**, 러너 exit 0. CA-1의 PASS 23 / REJECTED 20 / CRASH 0 대비 게시 3건 감소: `C08-shin#1`, `C12-forearm-thighs-shin#3`, `X11-hand-thighs-shin#3`가 모두 `P=0 pending`으로 바뀌었다. 다른 거절의 사유 변화는 `variety-diff.csv`에 보존한다.
+
+| 거절 사례 | 요청 | 사유 |
+| --- | ---: | --- |
+| Cesium-V1-left-side | 1 | uncapped 7 |
+| Cesium-V2-right-side | 1 | uncapped 15 |
+| Cesium-V3-left-then-right | 1 | uncapped 7 |
+| Cesium-V3-left-then-right | 2 | uncapped 15 |
+| Cesium-V4-coronal | 1 | Missing |
+| Cesium-V5-thigh-lengthwise | 1 | P=0 pending |
+| Xbot-V1-left-side | 1 | uncapped 88 |
+| Xbot-V2-right-side | 1 | P=0 pending |
+| Xbot-V3-left-then-right | 1 | uncapped 88 |
+| Xbot-V3-left-then-right | 2 | P=0 pending |
+| Xbot-V4-coronal | 1 | Incoming not OK |
+| Xbot-V5-thigh-lengthwise | 1 | P=0 pending |
+| C05-chest | 1 | uncapped 6 |
+| C06-neck | 1 | P=0 pending |
+| C08-shin | 1 | P=0 pending |
+| C10-knee-then-thigh | 2 | P=0 pending |
+| C11-thigh-then-recut-same | 1 | uncapped 10 |
+| C11-thigh-then-recut-same | 2 | uncapped 10 |
+| C12-forearm-thighs-shin | 3 | P=0 pending |
+| X02-thighs-tilt45z | 1 | uncapped 36 |
+| X09-knee-then-thigh | 2 | P=0 pending |
+| X10-thigh-then-recut-same | 2 | P=0 pending |
+| X11-hand-thighs-shin | 3 | P=0 pending |
+### e. CutAnywhere 셀별 MA-5f 비교
+
+**PASS 12 / FAIL 2 / REJECTED 6 / EXPECTED-REJECT 1 / CRASH 0**, 러너 exit 0. MA-5f는 PASS 13 / FAIL 2 / REJECTED 5 / EXPECTED-REJECT 1 / CRASH 0이다. 분류 변화는 CesiumMan 06(hand) 한 셀이다. Xbot 09/10의 `MI4h1 transformed selection mismatch`는 그대로 남는다. 셀별 분류와 러너 종료 코드를 별개로 판정했다.
+
+| 셀 | MA-5f | 신규 | 신규 사유(요청 순서) |
+| --- | --- | --- | --- |
+| Xbot-01-both-thighs | PASS | PASS | Published |
+| Xbot-02-waist | PASS | PASS | Published |
+| Xbot-03-spine-arms | PASS | PASS | Published |
+| Xbot-04-shoulder | PASS | PASS | Published |
+| Xbot-05-knee | PASS | PASS | Published |
+| Xbot-06-hand | PASS | PASS | Published |
+| Xbot-07-seq-thigh-thigh-arm | PASS | PASS | Published; Published; Published |
+| Xbot-08-seq-arm-thigh-thigh | PASS | PASS | Published; Published; Published |
+| Xbot-09-inject-missing1 | FAIL | FAIL | exception: MI4h1 transformed selection mismatch |
+| Xbot-10-inject-missing2 | FAIL | FAIL | exception: MI4h1 transformed selection mismatch |
+| CesiumMan-01-both-thighs | PASS | PASS | Published |
+| CesiumMan-02-waist | PASS | PASS | Published |
+| CesiumMan-03-spine-arms | REJECTED | REJECTED | uncapped 13 |
+| CesiumMan-04-shoulder | REJECTED | REJECTED | P=0 pending |
+| CesiumMan-05-knee | PASS | PASS | Published |
+| CesiumMan-06-hand | PASS | REJECTED | P=0 pending |
+| CesiumMan-07-seq-thigh-thigh-arm | REJECTED | REJECTED | uncapped 10; uncapped 13; uncapped 14 |
+| CesiumMan-08-seq-arm-thigh-thigh | REJECTED | REJECTED | uncapped 13; uncapped 13; uncapped 10 |
+| CesiumMan-09-inject-missing1 | PASS | PASS | Missing |
+| CesiumMan-10-inject-missing2 | REJECTED | REJECTED | uncapped 10 |
+| CesiumMan-11-rigroot | EXPECTED-REJECT | EXPECTED-REJECT | Incoming not OK |
+
+### c. 완료 조건 7 및 Missing P=1→0
+
+A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-skeletal-break-demo 2 -skeletal-break-demo-bone leg_joint_R_1`, Demo2=`-skeletal-break-demo 2`. 각각 MA 기본 on과 `-skeletal-multi-cut 0`으로 실행했다. 공통 인자는 CA-1 방식의 `-debug 0 -skeletal-break-demo-delay 2 -physics-query-exit 480 -cut-perf-quiet 0`이다. 기준/신규 **12회 모두 exit 0**, 일반 비교 실행의 FAIL·D3D12 ERROR는 0이다.
+
+| 사례 | MA 옵션 | 기준=신규 P/child/B side | MASEL diff | 선택·side diff | MI diff (비교 줄 수) | 게시 diff |
+| --- | --- | --- | ---: | ---: | --- | ---: |
+| A | 기본 on | 65/66/0 | 0 | 0 | 0 (21/21) | 0 |
+| B | 기본 on | 17/18/0 | 0 | 0 | 0 (20/20) | 0 |
+| Demo2 | 기본 on | 8/9/0 | 0 | 0 | 0 (20/20) | 0 |
+| A | multi-cut 0 | 65/66/0 | 양쪽 없음 | 0 | 0 (21/21) | 0 |
+| B | multi-cut 0 | 17/18/0 | 양쪽 없음 | 0 | 0 (20/20) | 0 |
+| Demo2 | multi-cut 0 | 8/9/0 | 양쪽 없음 | 0 | 0 (20/20) | 0 |
+
+**위 실제 A/B·Demo2 실행의 동작 차이는 없다.** MASEL은 신규 `nested={...}` 필드를 제외해 비교했다. MA 기본 on에서 신규는 legacy/Rig 선택을 우회하므로 `RigSelect` 한 줄이 생략되고 MASEL에 `nested` 한 필드가 추가된다. 이는 진단 형식 차이이며 P·side·MI·게시 변경이 아니다. 선택 비교는 `LW1 P`, target, GPU selected, `MI2` 기본 side, `MI4d2` childSide 5줄이고 게시 비교는 3줄이다. 식별자·주소를 정규화한 원문과 diff는 `norm-*`, `diff-*`, `comparison.csv`에 보존한다.
+
+- 강제 Missing: `-debug 1 -skeletal-break-demo 2 -skeletal-break-demo-delay 2 -physics-query-exit 600 -skeletal-break-demo-cut-time 0 -cut-perf-quiet 0 -skeletal-multi-missing 1 -ma-loop-diag 1 -ma-plane-list 0.132,0.83,0.21/0,1,0/0.12/0.12`.
+- `skeletal-union-checks 1`은 첫 요청 평면을 형제 P 진단 평면으로 교체하므로 위 단일 P 검증에서는 끈다. 최초 MASEL `{P8}`에서 Missing을 주입해 재시도 시 `{}`가 됐다. 주입에 의한 `MI4d2 diagnostic FAIL ... missing real loop`는 의도한 Missing 진단이며, 정리 검사는 `original/mask/constraint=PASS history=PASS publish=0 break=0 mask=0`이다.
+- 주입 실행 exit 0, 최종 MASTAT `attempt=1 reason="P=0 pending"`, MAHUD `reason=P=0 pending (after retry)`. 뒤에 `RetryPrepareFailed`로 덮어쓰는 줄은 없다. `missing-injection.log`, `injection-console.log`에 보존한다.
+- 조건 7은 이 비교 범위에서 충족한다. b의 회귀 2건 실패와 d/e의 게시 감소가 남아 있어 CA-2 전체 검증을 전부 통과한 것으로 표시하지 않는다.
+
+## CA-2 최종 재검증 (2026-11-30, `ee357a06` 기반, 미커밋)
+
+- 반영: P=0에서 legacy leaf가 AlreadyBroken이면 그 자리에서 `Incoming not OK` 거절(기존 `SP7b rejected: incoming=3` 로그, `m_Completed`는 건드리지 않음 — 올리면 `IsPending()`이 참이 되어 `SP7b second C` 검사가 예외). boneYield 단락 분리, 중복 `skeletal-union-checks` 읽기 제거. 첫 시도에서 `m_Completed`를 올려 회귀 2번이 비정상 종료했고 제거 후 해결했다.
+- 환경: Release/x64, 새 폴더 `%TEMP%\CA2-Final-20261130`(Output·Intermediate·로그). 빌드 exit 0, `build.lock` 사용 후 제거. 빌드 후 `git status`에 빌드 산출 추적 변경 없음.
+- CPU(Release/기존 명령): SkeletalPatchTests 192 PASS, CrossingComponentsTests 257 PASS, WeldedEdgeTopologyTests PASS, LatticeTopologyTests 2011 PASS.
+- 회귀 8종(`-debug 1`): 8/8 PASS, exit 0, FAIL 0, D3D12 ERROR 0. 이전 6/8(패치 break 비정상 종료, rig 검사 실패)이 해소됐다.
+- 조건 7 A/B(A·B·Demo2 × MA 기본·`-skeletal-multi-cut 0`, 기준 exe `CA2-Review-Fixes\BaselineExe`): MASEL·선택·MI·게시 diff 모두 0, 6쌍 exit 0.
+- CutVariety `-Set All`: 33사례/43요청 PASS 20 / REJECTED 23 / CRASH 0 / DIAG-MISSING 0, 이전과 동일. 사유는 이전과 1건만 다르다: X09-knee-then-thigh#2 `P=0 pending` → `Incoming not OK`(허용). 사유 분포: uncapped 다수, Missing 1, P=0 pending 10, Incoming not OK 2. 목록은 `variety-rejections.txt`.
+- CutAnywhere: PASS 12 / FAIL 2(Xbot 09·10 `MI4h1 transformed selection mismatch`, 기존) / REJECTED 6 / EXPECTED-REJECT 1 / CRASH 0, 이전과 동일. 이전과 다른 값은 CesiumMan-07 3번째 요청 `uncapped 14` → `12`(거절 분류 동일).

@@ -255,6 +255,84 @@ static void CheckForcedSingleP()
         == Viewer::SegmentJointKind::Invalid, "forced unpaletted out-of-range parent rejected");
 }
 
+// MA 중첩 진단과 게시용 중복 제거를 대조하고 단일 MASEL 및 빈 선택의 폴백 금지를 검증한다.
+static void CheckMASelection()
+{
+    // 교차 조상이 번호상 뒤에 있는 사슬에서도 MA 옵션만 자손을 남겨야 한다.
+    MeshCutting::CutPlaneData plane;
+    Check(MeshCutting::TryBuildCutPlaneData({2, 2}, AffineTransform(kIdentity), plane), "MA plane");
+    const std::vector<uint32_t> parents = {2, 0, UINT32_MAX};
+    const std::vector<Vector3> positions = {Vector3(0, 1, 0), Vector3(0, -1, 0), Vector3(0, -1, 0)};
+    const std::vector<std::vector<uint32_t>> palettes = {{0, 1, 2}};
+    const std::vector<uint8_t> influencing(3, 1);
+    const auto published = Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing);
+    Viewer::CrossingSelectionDiagnostics diagnostics;
+    const auto nested = Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing,
+        {}, &diagnostics, {}, true);
+    Check(published.size() == 1 && published[0].NodeId == 2, "MA default still dedups descendants");
+    Check(nested.size() == 2 && nested[0].NodeId == 0 && nested[1].NodeId == 2
+        && diagnostics.After == 2, "MA nested option keeps ancestor and descendant in node order");
+
+    // 게시용 P=1의 부모·자식·반공간을 동일한 helper로 강제 선택에 전달한다.
+    Viewer::ForcedSingleP forced{};
+    Check(Viewer::TryBuildForcedSingleP({published[0].NodeId}, {published[0].ChildNodeId},
+        {published[0].ChildSide}, forced), "MA P=1 builds forced input from MASEL");
+    const auto single = Viewer::SelectSegmentJoint(parents, positions, palettes, plane, influencing, &forced);
+    Check(single.Kind == Viewer::SegmentJointKind::Segment && single.NodeId == published[0].NodeId
+        && single.ChildNodeId == published[0].ChildNodeId && single.ChildSide == published[0].ChildSide,
+        "MA forced selection preserves MASEL snapshot");
+
+    // 사각형 밖 선분은 legacy에서 말단이 되지만 MA는 P=0으로 강제 선택 진입을 막는다.
+    const std::vector<uint32_t> outsideParents = {UINT32_MAX, 0};
+    const std::vector<Vector3> outsidePositions = {Vector3(3, -1, 0), Vector3(3, 1, 0)};
+    const auto legacy = Viewer::SelectSegmentJoint(outsideParents, outsidePositions, {{0, 1}}, plane, {1, 1});
+    const auto empty = Viewer::SelectCrossingJoints(outsideParents, outsidePositions, {{0, 1}}, plane, {1, 1});
+    Check(legacy.Kind == Viewer::SegmentJointKind::Leaf && empty.empty(), "MA does not inherit rect-outside leaf");
+    Check(!Viewer::TryBuildForcedSingleP({}, {}, {}, forced), "MA P=0 cannot enter forced single path");
+    Check(!Viewer::TryBuildForcedSingleP({0, 2}, {1, 0}, {1, 0}, forced), "MA multi cannot enter single path");
+    Check(!Viewer::TryBuildForcedSingleP({0}, {}, {1}, forced), "MA mismatched snapshots rejected");
+}
+
+// 다중 교차 사슬의 legacy·MASEL 선택 차이와 단일 교차의 P·반공간 동등성을 검증한다.
+static void CheckLegacyMAComparison()
+{
+    // 두 번 교차하면 legacy는 중심에 가까운 자손을, MASEL은 중복 제거한 조상을 고른다.
+    MeshCutting::CutPlaneData plane;
+    Check(MeshCutting::TryBuildCutPlaneData({2, 2}, AffineTransform(kIdentity), plane), "comparison plane");
+    const std::vector<uint32_t> parents = {UINT32_MAX, 0, 1};
+    const std::vector<std::vector<uint32_t>> palettes = {{0, 1, 2}};
+    const std::vector<uint8_t> influencing(3, 1);
+    const std::vector<Vector3> multi = {Vector3(0.8f, -1, 0), Vector3(0.8f, 1, 0), Vector3(0, -1, 0)};
+    const auto legacy = Viewer::SelectSegmentJoint(parents, multi, palettes, plane, influencing);
+    const auto selected = Viewer::SelectCrossingJoints(parents, multi, palettes, plane, influencing);
+    Check(selected.size() == 1 && selected[0].NodeId == 0, "multi crossing MASEL dedups to ancestor node=0");
+    Viewer::ForcedSingleP forced{};
+    Check(Viewer::TryBuildForcedSingleP({selected[0].NodeId}, {selected[0].ChildNodeId},
+        {selected[0].ChildSide}, forced), "multi crossing forced input");
+    const auto ma = Viewer::SelectSegmentJoint(parents, multi, palettes, plane, influencing, &forced);
+
+    // legacy의 실제 B side는 RequestBody처럼 부모 부호의 반대쪽으로 계산한다.
+    const uint32_t legacySide = Dot(Vector4(multi[legacy.NodeId], 1), plane.WorldPlane) >= 0.0f ? 1u : 0u;
+    Check(legacy.Kind == Viewer::SegmentJointKind::Segment && legacy.NodeId == 1 && legacySide == 1,
+        "multi crossing legacy chooses closer descendant node=1 side=1");
+    Check(ma.Kind == Viewer::SegmentJointKind::Segment && ma.NodeId == 0 && ma.ChildSide == 0,
+        "multi crossing MASEL single-P chooses ancestor node=0 side=0");
+
+    // 한 번만 교차하는 같은 사슬에서는 두 경로의 P와 자식 반공간이 같아야 한다.
+    const std::vector<Vector3> single = {Vector3(0.8f, -1, 0), Vector3(0.8f, 1, 0), Vector3(0, 2, 0)};
+    const auto legacySingle = Viewer::SelectSegmentJoint(parents, single, palettes, plane, influencing);
+    const auto selectedSingle = Viewer::SelectCrossingJoints(parents, single, palettes, plane, influencing);
+    Check(selectedSingle.size() == 1, "single crossing MASEL count");
+    Check(Viewer::TryBuildForcedSingleP({selectedSingle[0].NodeId}, {selectedSingle[0].ChildNodeId},
+        {selectedSingle[0].ChildSide}, forced), "single crossing forced input");
+    const auto maSingle = Viewer::SelectSegmentJoint(parents, single, palettes, plane, influencing, &forced);
+    const uint32_t legacySingleSide = Dot(Vector4(single[legacySingle.NodeId], 1), plane.WorldPlane) >= 0.0f ? 1u : 0u;
+    Check(legacySingle.Kind == Viewer::SegmentJointKind::Segment && maSingle.Kind == legacySingle.Kind
+        && legacySingle.NodeId == 0 && maSingle.NodeId == legacySingle.NodeId
+        && maSingle.ChildSide == legacySingleSide && maSingle.ChildSide == 0,
+        "single crossing legacy and MASEL forced selection agree on P and side");
+}
+
 // 형제 그룹의 고정 팔레트와 LCA 부착 및 단일 본의 기존 규칙 동등성을 검증한다.
 static void CheckCutBodyGroups()
 {
@@ -427,6 +505,8 @@ int main()
     CheckCrossingJoints();
     CheckExcludedParents();
     CheckForcedSingleP();
+    CheckMASelection();
+    CheckLegacyMAComparison();
     CheckCutBodyGroups();
 
     // 중복 팔레트·동점·서로 다른 mesh 시작 위치를 GPU 정수 규칙으로 검사한다.

@@ -1,4 +1,4 @@
-상태: 설계안 — D7·Static 동등성 반영 2026-11-30, CA-1 구현(미커밋)
+상태: 진행 중 — CA-2 선택 통일·중첩 진단 구현·검증 완료(미커밋, base `ee357a06`; 선행 CA-1 `485aca98`, CA-3a1 `25755bcf`, CA-3a2 `4d863e06`, CA-3a1b `ee357a06`, 2026-11-30); 조건 7 diff 0, 회귀 8종 PASS
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
@@ -40,6 +40,10 @@
 - MA 요청에서 P=0이면 단일 fallback 없이 `selected.NodeId`·incoming 검사를 건너뛰고 D3·D4 경로(관절 break 없음)로 처리한다. 평면이 메시에 닿지 않으면 "no crossing"으로 거절한다.
 - P가 1개면 MASEL이 고른 P를 그대로 쓴다. 기존 `ForcedSingleP` 경로를 재사용하며, `SelectSegmentJoint`의 rect 밖 leaf fallback은 쓰지 않는다.
 - `OnCutResult`의 단일 A/B 분기는 P≥1에서 유지한다.
+- 임시 예외(CA-4에서 P=0 게시 경로가 열리면 재결정):
+  - (a) P=0~1이고 Rig D5면 기존 Rig D5 뼈 절단을 쓴다(조건 7 유지). MASEL의 P=1 관절이 D5 뼈와 다르면 D5 뼈 절단이 이긴다.
+  - (b) P=0인데 대상 관절이 AlreadyBroken이면 "P=0 pending" 대신 "Incoming not OK"로 거절한다.
+  - (c) `rigQuery && rig.HasHits && rig.Owner == Invalid` 조기 return은 MA 요청에도 MASEL 전에 적용된다(baseline과 동일).
 
 **D3. 패치를 교차 성분으로 닫는다.**
 - 교차 판정 기준
@@ -123,9 +127,16 @@
 | CA-7a | Static 대조 runner: 요청 순간 posed 전체 메시를 Static으로 굽기 → 같은 평면 목록을 `RequestAll`로 순차 제출 → 연결 성분 수로 정규화해 "Static 게시 => skeletal 게시" 비교; cap-loop·uncapped·failed-ear는 보조 |
 | CA-7b | 시험 세트 3종·기존 회귀 재실행·문서·기본값 확인, Static 대비 차이는 해당 단계 결함으로 추적 |
 
-## CA-1 구현 근거
+## CA-1·CA-2 구현 근거
 
-CA-1은 미커밋 구현·Release 33사례/43요청 검증(PASS 23·REJECTED 20·CRASH 0·MAEXC 0)을 기록했다. [상세 진단·빌드·회귀 근거](CutAnyDirectionEvidence.md).
+- CA-1(`485aca98`): Release 33사례/43요청 PASS 23·REJECTED 20·CRASH 0. [진단·빌드·회귀 근거](CutAnyDirectionEvidence.md).
+- `SkeletalPatchCopy::RequestBody`는 MA 사용 여부와 게시용 P 수를 별도로 보관한다. MA는 legacy·Rig 선택을 우회하며 pose/component 검증은 유지한다.
+- P=0은 incoming 준비·break·선택 본 접근 전에 `P=0 pending`으로 무변경 거절한다. 기존 MASTAT/MAREJ/HUD 경로를 사용하며 메시 접촉 판정 전에는 `no crossing`을 기록하지 않는다.
+- P=1은 `TryBuildForcedSingleP`로 MASEL의 부모·자식·side를 고정하고 기존 단일 준비 경로를 쓴다. legacy의 rect 밖 leaf fallback은 변경하지 않는다.
+- P≥2의 게시용 roots는 기존 조상 중복 제거 집합이다. `SelectMultiCut`은 MA 전용 `SelectCrossingJoints` 옵션의 중첩 집합을 MASEL `nested={ P...}`에만 기록한다. `final={ P...}`과 `after`는 게시용 집합이며 quiet에서는 중첩 진단을 생략한다.
+- `SkeletalPatchCopy::OnCutResult`의 legacy A/B 예외 폴백은 실제 P≥1을 요구한다. 강제 단일·다중 요청의 기존 엄격한 거절 규칙은 유지한다.
+- 리뷰 수정: `Update`는 재준비가 저장한 거절 사유를 보존하고 사유가 없을 때만 `RetryPrepareFailed`를 쓴다. `CheckLegacyMAComparison`은 다중 교차에서 legacy·MASEL 강제 단일 선택의 차이와 단일 교차의 P·side 동등성을 검증한다.
+- 검증(Release, `%TEMP%\CA2-Final-20261130`): 빌드 exit 0, CPU 4종 PASS(SkeletalPatch 192·CrossingComponents 257·WeldedEdgeTopology·Lattice 2011), 회귀 8종 8/8 PASS(D3D12 ERROR 0), 조건 7 A/B·demo 2 6쌍 diff 0, CutVariety PASS 20/REJECTED 23/CRASH 0, CutAnywhere PASS 12/FAIL 2(Xbot 09·10 기존)/REJECTED 6/기대 거절 1/CRASH 0. [상세](CutAnyDirectionEvidence.md).
 
 ## 완료 조건
 
