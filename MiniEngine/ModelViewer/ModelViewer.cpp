@@ -58,6 +58,9 @@
 #include "Scene/tests/RigBoneCutChecks.h"
 #include <cmath>
 #include <chrono>
+#include <cstdio>
+#include <cwchar>
+#include <shellapi.h>
 
 using namespace GameCore;
 using namespace Math;
@@ -65,6 +68,125 @@ using namespace Graphics;
 using namespace std;
 
 using Renderer::MeshSorter;
+
+namespace
+{
+    struct MAPlaneOptions
+    {
+        bool Enabled = false;
+        Vector3 Center{ kZero }, Normal{ kYUnitVector };
+        float HalfWidth = 0, HalfHeight = 0;
+
+        // 숫자 전체가 유한한 실수인지 확인한다.
+        static float ReadFinite(const std::wstring& text)
+        {
+            // 빈 값과 숫자 뒤의 불필요한 문자를 거절한다.
+            size_t end = 0;
+            const float value = std::stof(text, &end);
+            if (end != text.size() || !std::isfinite(value))
+                throw std::invalid_argument("MA plane values must be finite numbers");
+            return value;
+        }
+
+        // 쉼표로 구분한 정확히 세 성분을 모델 공간 벡터로 읽는다.
+        static Vector3 ReadVector(const std::wstring& text)
+        {
+            // 구분자 개수를 먼저 확인하고 각 성분 전체를 검증한다.
+            const size_t first = text.find(L',');
+            const size_t second = first == std::wstring::npos ? first : text.find(L',', first + 1);
+            if (second == std::wstring::npos || text.find(L',', second + 1) != std::wstring::npos)
+                throw std::invalid_argument("MA plane vectors require x,y,z");
+            const float x = ReadFinite(text.substr(0, first));
+            const float y = ReadFinite(text.substr(first + 1, second - first - 1));
+            const float z = ReadFinite(text.substr(second + 1));
+            return Vector3(x, y, z);
+        }
+
+        // 원본 토큰의 MA 값 누락을 검사하고 네 평면 인자를 함께 검증한다.
+        void Parse()
+        {
+            // 원본 토큰에서 마지막 키와 다음 옵션에 가려진 값 누락을 찾는다.
+            const wchar_t* keys[] = { L"ma-plane-center", L"ma-plane-normal",
+                L"ma-plane-half-width", L"ma-plane-half-height" };
+            int argc = 0;
+            LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+            if (!argv)
+                throw std::invalid_argument("MA plane command line tokenization failed");
+            bool missingValue = false;
+            for (int i = 1; i < argc; ++i)
+            {
+                // MA 키 바로 뒤의 음수 숫자는 옵션이 아닌 값으로 취급한다.
+                for (const wchar_t* key : keys)
+                {
+                    if (argv[i][0] != L'-' || std::wcscmp(argv[i] + 1, key) != 0)
+                        continue;
+                    const wchar_t* next = i + 1 < argc ? argv[i + 1] : nullptr;
+                    if (!next || (next[0] == L'-' &&
+                        !((next[1] >= L'0' && next[1] <= L'9') || next[1] == L'.')))
+                        missingValue = true;
+                }
+            }
+
+            // 예외를 던지기 전에 토큰 메모리를 해제해 기존 거절 경로로 넘긴다.
+            LocalFree(argv);
+            if (missingValue)
+                throw std::invalid_argument("MA plane argument requires a value");
+
+            // 지정 여부를 모두 수집해 일부 인자만 입력한 경우도 거절한다.
+            std::wstring values[4];
+            unsigned count = 0;
+            for (unsigned i = 0; i < 4; ++i)
+                count += CommandLineArgs::GetString(keys[i], values[i]) ? 1u : 0u;
+            if (!count)
+                return;
+            if (count != 4)
+                throw std::invalid_argument("MA plane requires all four ma-plane arguments");
+
+            // 기존 시연만 허용하며 본 선택 및 자동 카메라 이동과의 혼용을 막는다.
+            std::wstring value;
+            if (!CommandLineArgs::GetString(L"skeletal-break-demo", value) || (value != L"1" && value != L"2"))
+                throw std::invalid_argument("MA plane requires skeletal-break-demo 1 or 2");
+            for (const wchar_t* key : { L"skeletal-break-demo-bone", L"skeletal-break-demo-bone-fraction",
+                L"skeletal-break-demo-tilt" })
+                if (CommandLineArgs::GetString(key, value))
+                    throw std::invalid_argument("MA plane cannot be combined with bone/fraction/tilt");
+            if (CommandLineArgs::GetString(L"skeletal-break-demo-cut-time", value) && value == L"auto")
+                throw std::invalid_argument("MA plane cannot be combined with cut-time auto");
+            if (Viewer::CutPerf::Value(L"cut-perf-focus", 0) != 0)
+                throw std::invalid_argument("MA plane cannot be combined with cut-perf-focus");
+
+            // 중심과 크기를 검증하고 법선 길이는 double로 계산해 제곱의 범위 손실을 피한다.
+            Center = ReadVector(values[0]);
+            Normal = ReadVector(values[1]);
+            HalfWidth = ReadFinite(values[2]);
+            HalfHeight = ReadFinite(values[3]);
+            if (HalfWidth <= 0 || HalfHeight <= 0 || !std::isfinite(2 * HalfWidth) || !std::isfinite(2 * HalfHeight))
+                throw std::invalid_argument("MA plane half sizes must be positive with finite full sizes");
+            const double x = float(Normal.GetX());
+            const double y = float(Normal.GetY());
+            const double z = float(Normal.GetZ());
+            const double length = std::sqrt(x * x + y * y + z * z);
+            if (length == 0)
+                throw std::invalid_argument("MA plane normal must be non-zero");
+            Normal = Vector3(float(x / length), float(y / length), float(z / length));
+            Enabled = true;
+        }
+
+        // 모델 공간 기저를 owner affine과 합성해 기존 평면 스냅샷을 만든다.
+        bool Build(const AffineTransform& owner, MeshCutting::CutPlaneData& plane) const
+        {
+            // 법선과 평행하지 않은 결정적 보조축으로 오른손 X/Y/Z 기저를 만든다.
+            const Vector3 helper = std::abs(float(Normal.GetY())) < 0.9f
+                ? Vector3(kYUnitVector) : Vector3(kXUnitVector);
+            const Vector3 axisX = Normalize(Cross(helper, Normal));
+            const Vector3 axisZ = Cross(axisX, Normal);
+            const AffineTransform local(Matrix3(axisX, Normal, axisZ), Center);
+
+            // 크기와 역전치 법선 및 모서리 검증은 기존 Geometry API에 맡긴다.
+            return MeshCutting::TryBuildCutPlaneData({ 2 * HalfWidth, 2 * HalfHeight }, owner * local, plane);
+        }
+    };
+}
 
 class ModelViewer : public GameCore::IGameApp
 {
@@ -78,9 +200,17 @@ public:
     virtual void Update( float deltaT ) override;
     virtual void RenderScene( void ) override;
     virtual void RenderUI(GraphicsContext& context) override;
-    // 정상 종료 뒤 자동 판정과 SP7e2 실패 집계를 종료 코드로 바꾼다.
+    // 정상 종료 뒤 MA 평면 실패와 기존 자동 판정 결과를 종료 코드로 바꾼다.
     int DiagnosticExitCode() const
     {
+        // MA 인자 거절도 정상 정리 뒤 실패 종료 코드로 보고한다.
+        if (m_MAArgumentsFailed)
+            return 1;
+
+        // MA 평면을 사용하는 시연 실패만 추가로 실패 종료 코드에 반영한다.
+        if (m_MAPlane.Enabled && m_SkeletalDemoFailed)
+            return 1;
+
         // 재현은 두 번째 게시까지 통과해야 성공 종료 코드다.
         if (m_RecutRepro)
             return m_RecutApplied[1] && !m_RecutFailed[0] && !m_RecutFailed[1] ? 0 : 1;
@@ -164,6 +294,8 @@ private:
     bool m_SkeletalPatchBreakDone = false;
     uint32_t m_SkeletalBreakDemo = 0, m_DemoAppliedFrame = 0, m_DemoCaptured = 0;
     bool m_SkeletalDemoRequested = false, m_SkeletalDemoFailed = false;
+    MAPlaneOptions m_MAPlane;
+    bool m_MAArgumentsFailed = false;
     bool m_CutPerfSecondDone = false; // -cut-perf-second-bone의 두 번째 절단을 이미 요청했는지
     bool m_CutPerfThirdDone = false; // ST-4 세 번째 본 진단을 이미 요청했는지
     std::wstring m_CutPerfSecondBone; // 초기화 때 한 번 읽은 두 번째 본
@@ -399,6 +531,19 @@ static std::string GetDeviceGpuName()
 // 시작 옵션과 모델·물리를 준비하고 최종 배치 pose로 skin owner의 rig를 사전 등록한다.
 void ModelViewer::Startup( void )
 {
+    // 기존 옵션 파싱과 자원 준비 전에 MA 입력 오류를 시연 실패로 확정한다.
+    try
+    {
+        m_MAPlane.Parse();
+    }
+    catch (const std::exception& error)
+    {
+        Utility::Printf("MA plane rejected: %s\n", error.what());
+        m_MAArgumentsFailed = true;
+        m_SkeletalDemoFailed = true;
+        return;
+    }
+
     // 명시한 측정 옵션만 적용하고 옵션이 없으면 기존 VSync 기본값을 유지한다.
     uint32_t vsync = 1;
     if (CommandLineArgs::GetInteger(L"vsync", vsync))
@@ -953,6 +1098,10 @@ void ModelViewer::Startup( void )
 // GPU 절단과 조회 body를 정리한 뒤 장면·렌더러를 종료한다.
 void ModelViewer::Cleanup( void )
 {
+    // MA 인자 거절로 초기화하지 않은 장면 자원은 정리하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     // 미게시 패치 작업과 출력 자원도 renderer 종료 전에 정리한다.
     m_SkeletalPatchCopy.Reset(m_Scene, m_Physics, m_Cutting);
 
@@ -1089,6 +1238,10 @@ void ModelViewer::ConfigureDemoAnimation(Viewer::GameObject& object)
 // 완료된 절단을 게시하고 최신 pose의 collider를 동기화한 뒤 후보를 제출한다.
 void ModelViewer::Update( float deltaT )
 {
+    // MA 인자 거절 뒤 첫 프레임은 자원이나 카메라에 접근하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     ScopedTimer _prof(L"Update State");
     ++m_QueryFrame;
 
@@ -1421,7 +1574,26 @@ void ModelViewer::Update( float deltaT )
                 // -skeletal-break-demo-bone이 있으면 그 이름의 node와 DFS 첫 자식(다음 번호) 사이를 자른다.
                 std::wstring boneValue;
                 MeshCutting::CutPlaneData plane;
-                if (CommandLineArgs::GetString(L"skeletal-break-demo-bone", boneValue) || m_DemoCut == L"auto")
+                if (m_MAPlane.Enabled)
+                {
+                    // 모델 공간 평면 생성 실패도 기존 시연 종료 경로로 전달한다.
+                    if (!m_MAPlane.Build(object->GetTransform().ToAffine(), plane))
+                    {
+                        Utility::Printf("MA plane rejected: invalid owner transform or rectangle\n");
+                        m_SkeletalDemoFailed = true;
+                        break;
+                    }
+
+                    // 정규화 모델 법선과 최종 월드 평면 및 실제 요청 프레임을 기록한다.
+                    char line[512];
+                    std::snprintf(line, sizeof(line), "MAPLANE center=(%.9g,%.9g,%.9g) normal=(%.9g,%.9g,%.9g) half=(%.9g,%.9g) world=(%.9g,%.9g,%.9g,%.9g) frame=%u\n",
+                        float(m_MAPlane.Center.GetX()), float(m_MAPlane.Center.GetY()), float(m_MAPlane.Center.GetZ()),
+                        float(m_MAPlane.Normal.GetX()), float(m_MAPlane.Normal.GetY()), float(m_MAPlane.Normal.GetZ()),
+                        m_MAPlane.HalfWidth, m_MAPlane.HalfHeight, float(plane.WorldPlane.GetX()),
+                        float(plane.WorldPlane.GetY()), float(plane.WorldPlane.GetZ()), float(plane.WorldPlane.GetW()), m_QueryFrame);
+                    Utility::Print(line);
+                }
+                else if (CommandLineArgs::GetString(L"skeletal-break-demo-bone", boneValue) || m_DemoCut == L"auto")
                 {
                     // 자동 시각 선택과 같은 기본 본을 사용한다.
                     if (boneValue.empty()) boneValue = L"mixamorig:RightUpLeg";
@@ -1701,6 +1873,10 @@ void ModelViewer::FocusBreakCamera(const Vector3& center)
 // opt-in 진단은 장면 GPU 완료와 톤매핑 전 HDR 픽셀을 기록한다.
 void ModelViewer::RenderScene( void )
 {
+    // MA 인자 거절 시 초기화하지 않은 렌더 자원에 접근하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     Viewer::CutPerf::FrameCpu cutPerfRenderCpu(1);
     // 원래 owner에 조각이 commit된 것을 확인해 데모 캡처 신호 없이 게시를 판정한다.
     if (m_RecutRepro && !m_RecutResultFrame)
@@ -1997,6 +2173,10 @@ void ModelViewer::RenderScene( void )
 // 편집 안내와 절단 처리·거절 사유를 화면에 표시한다.
 void ModelViewer::RenderUI(GraphicsContext& context)
 {
+    // MA 인자 거절 시 초기화하지 않은 UI 자원에 접근하지 않는다.
+    if (m_MAArgumentsFailed)
+        return;
+
     if (m_CapturePostPending)
     {
         g_SceneColorBuffer.ExportToFile(m_ActiveCapturePath + L"-post.raw");
