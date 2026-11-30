@@ -1,4 +1,4 @@
-상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c 재시도 예약 완료(2026-11-30), MA-4d·MA-5b~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
+상태: 진행 중 — MA-1 `2dfdb581`, MA-2 `dad2e07d`, MA-3 완료(2026-11-30), MA-4a `590f217c`, MA-4b `3d39c736`, MA-5a `7b264af9`, MA-4c `b9cea0fc`, MA-4d HUD 완료(2026-11-30, MA-4 완료), MA-5b~e·MA-6 구현 전. 알려진 한계: `-cut-perf-log` 진단 버퍼 할당 실패는 예외 경계 밖
 
 # 임의 위치 다중 본 절단 (MA)
 
@@ -103,7 +103,7 @@ struct MultiRetryState
 | MA-1 | D1 사각형 + D2 분리 필터, 적용 순서, `MASEL` |
 | MA-2 | D3 loop 결과 계약(`RelabelResult`, cap 모호성→`IslandConflict`) + 첫 `RejectCutResult`: 다중 loop·준비 실패와 기존 stale/batch 거절 정리, 단일 P 동작·강제 skin 실패 PASS 유지 (완료) |
 | MA-3 | 완료 — D3 잔여 예외 경계: `OnCutResult` null·복사, 두 몸체 `FinishCutResult`, `QueueBreak(s)` + missing-loop 주입 인자 |
-| MA-4 | MA-4a 선택 제약 `590f217c`; MA-4b 요청 연결 `3d39c736`; MA-4c Missing 재시도 예약(구현, 미커밋); MA-4d HUD·문서 |
+| MA-4 | MA-4a 선택 제약 `590f217c`; MA-4b 요청 연결 `3d39c736`; MA-4c Missing 재시도 예약 `b9cea0fc`; MA-4d HUD 최종 거절 사유·문서 완료(구현, 미커밋) |
 | MA-5 | 임의 절단면 테스트 인자(모델 공간 중심·법선·반폭·반높이, 카메라 고정) + 검증 행렬 + uncapped 계측 |
 | MA-6 | (D5 결정 뒤) 기본값 1 전환, 문서·README·CodeMap 동기화 |
 
@@ -112,6 +112,8 @@ struct MultiRetryState
 ## 완료 조건
 
 모든 검증은 `-cut-perf-quiet 0`으로 한다.
+
+주의: missing·stale·fail·reject 주입은 P가 2개 이상일 때 발동한다. 단, missing 주입은 `Crossings.size() > 1 || forcedSingle` 조건이므로 재시도로 남은 강제 단일 P에서도 발동한다. 다중 경로 검증에는 `-skeletal-union-checks 1`을 함께 쓴다. `-skeletal-multi-missing 1`은 매 시도 실패, `2`는 첫 시도만 실패한다.
 
 1. Xbot 양 허벅지 다중 절단이 정상 종료하고, `MASEL`에 손가락 P20·P24가 사각형 밖 사유로 제외된다.
 2. CesiumMan 연속 다중 절단의 두 번째 요청에서 P4/child7이 분리 사유로 제외되고 게시가 성공한다.

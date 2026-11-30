@@ -198,6 +198,12 @@ namespace Viewer
             // 추출부터 절단 결과 소비까지 같은 요청으로 취급한다.
             return m_Retry.Scheduled || m_ReadyCut || m_Job.IsPending() || m_CutPending || m_CutInFlight || m_Completed || m_RequestId || m_BoundaryWait;
         }
+        // 마지막 최종 거절 사유를 다음 성공 게시까지 HUD에 제공한다.
+        const std::string& GetLastRejectionReason() const
+        {
+            // 요청과 예외 문자열의 수명에 의존하지 않는 소유 문자열이다.
+            return m_LastRejectionReason;
+        }
         // 제거 상태를 게시하지 않는 unmask 시연의 후속 C 차단 여부를 읽는다.
         bool IsUnmaskDemoPublished() const
         {
@@ -354,6 +360,9 @@ namespace Viewer
             const char* Outcome = "PublishFailed"; // 실제 게시 지점에서만 성공으로 바꾼다.
         };
         MultiRetryState m_Retry;
+        std::string m_LastRejectionReason;
+        // 재시도 예약 중에는 보존하고 최종 거절만 값으로 복사한다.
+        void StoreRejectionReason(const char* failure);
         // 실패 종류와 예약 여부 및 각 시도 시간을 기존 파일 로그에 남긴다.
         void LogMultiRetry(const char* failure);
         SkeletalPatchJob m_Job;

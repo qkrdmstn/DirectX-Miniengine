@@ -2513,7 +2513,7 @@ namespace Viewer
         return result;
     }
 
-    // 이전 결과를 초기화하고 사용자 사각형과 제약 대상의 남은 P를 고정해 추출한다.
+    // HUD의 마지막 거절은 보존하고 사용자 사각형과 제약 대상의 남은 P를 고정해 추출한다.
     void SkeletalPatchCopy::Request(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
         SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
         const SkeletalPatchRequestConstraints& constraints)
@@ -2595,6 +2595,9 @@ namespace Viewer
             m_Completed = true;
             m_BreakReady = false;
             m_MultiPrepare = false;
+
+            // 추출 전 최종 거절도 로그 출력 여부와 관계없이 HUD에 남긴다.
+            StoreRejectionReason(reason);
 
             // 이전 요청의 진단 snapshot을 조회하지 않고 기존 거절 형식으로 안전하게 남긴다.
             LogMultiRetry(reason);
@@ -2980,6 +2983,8 @@ namespace Viewer
                 m_Incoming = skeletal.FindIncomingJoint(target->GetId(), m_MultiPrepare ? cutRoots.front() : selected.NodeId);
                 if (m_Incoming.Status != IncomingJointStatus::Ok)
                 {
+                    // 준비 단계의 incoming 거절 사유를 HUD에 보관한다.
+                    StoreRejectionReason("Incoming not OK");
                     PatchLog("SP7b rejected: incoming=%u (NoBody=1 RigRoot=2 AlreadyBroken=3 NotRegistered=4)\n", unsigned(m_Incoming.Status));
                     return;
                 }
@@ -3010,6 +3015,7 @@ namespace Viewer
         // 실제 절단은 등록 실패 시 원본과 화면을 그대로 보존한다.
         if (!m_OffsetCopy && !m_BreakReady && !boneCut)
         {
+            StoreRejectionReason("No break target");
             PatchLog("SP7e rejected: no break target\n");
             return;
         }
@@ -3045,6 +3051,8 @@ namespace Viewer
             if (!m_ForcedSingle && (!m_MultiPrepare && selected.Kind == SegmentJointKind::Leaf ? std::abs(side) <= 0.001f
                 : std::abs(side) <= 0.001f && std::abs(opposite) <= 0.001f))
             {
+                // 경계 부근의 방향 판정 실패를 최종 사유로 보관한다.
+                StoreRejectionReason("Ambiguous side");
                 PatchLog("SP7e rejected: ambiguous side within 1mm\n");
                 return;
             }
@@ -4716,7 +4724,7 @@ namespace Viewer
         }
     }
 
-    // 절단과 break 없이 같은 owner에 스키닝 가능한 패치와 제거 마스크를 게시한다.
+    // 같은 owner에 부착 패치를 게시하고 성공 때 HUD 거절을 지운다.
     void SkeletalPatchCopy::PublishRigBonePatch(Scene& scene, const SkeletalPatchResult& result,
         const std::shared_ptr<SkeletalPatchBuffers>& patch)
     {
@@ -4726,6 +4734,8 @@ namespace Viewer
         if (!result.PatchTriangles || !patch || !source || source->GetGeometry() != m_SourceRevision
             || (source->GetTriangleMask() ? source->GetTriangleMask()->Revision : 0) != m_MaskRevision)
         {
+            // 빈 패치와 변경된 원본은 최종 거절로 남긴다.
+            StoreRejectionReason("EmptyOrStale");
             PatchLog("RigBoneCut rejected: empty patch or source changed\n");
             return;
         }
@@ -4793,6 +4803,10 @@ namespace Viewer
             m_BonePublication = { owner->GetId(), id, m_Plane, piece->GetEditGeneration(),
                 piece->GetGeometry()->GetId(), m_BoneAttachment.NodeId };
             owner->CommitMeshComponent(std::move(piece));
+
+            // 성공 게시로 HUD 사유를 비운 사실을 파일 로그에도 남긴다.
+            m_LastRejectionReason.clear();
+            PatchLog("MAHUD cleared\n");
         }
         catch (...)
         {
@@ -4803,6 +4817,7 @@ namespace Viewer
                 else source->ClearTriangleMask();
             }
             m_BonePublication = {};
+            StoreRejectionReason("PublicationFailed");
             PatchLog("RigBoneCut rejected: publication failed\n");
             return;
         }
@@ -4819,7 +4834,7 @@ namespace Viewer
         });
     }
 
-    // 복사본을 절단하고 재시도 실패는 정리하며 실제 게시 결과를 기록한다.
+    // 복사본을 절단하고 실제 게시 결과에 따라 HUD 거절 사유와 재시도 상태를 갱신한다.
     bool SkeletalPatchCopy::Update(Scene& scene, CuttingSystem& cutting, SkeletalPatchResult& result)
     {
         // Missing 정리가 끝난 다음 프레임에 고정 대상과 revision을 확인하고 다시 추출한다.
@@ -5035,6 +5050,10 @@ namespace Viewer
                     CutPerf::Mark("published");
                     m_Retry.Outcome = "Published";
 
+                    // 성공 게시로 HUD 사유를 비운 사실을 파일 로그에도 남긴다.
+                    m_LastRejectionReason.clear();
+                    PatchLog("MAHUD cleared\n");
+
                     // 게시된 조각이 상주시키는 버퍼의 논리·할당 크기를 성능 로그에만 남긴다.
                     if (CutPerf::Enabled())
                     {
@@ -5081,6 +5100,7 @@ namespace Viewer
                     // 실제 폐기 원인을 보관해 재시도 완료가 성공으로 기록되지 않게 한다.
                     m_Retry.Outcome = !current ? "PublishStale"
                         : status != BreakStatus::Applied ? "BreakRejected" : "PublishTargetMismatch";
+                    StoreRejectionReason(m_Retry.Outcome);
                     PatchLog("SP7e discarded BreakStatus=%u revisionMatch=%u originalUntouched=1\n", unsigned(status), current);
                 }
                 if (staging)
@@ -5141,6 +5161,7 @@ namespace Viewer
                 }
 
                 // 기본 요청은 기존 완료 기록과 반환 흐름을 유지한다.
+                StoreRejectionReason("TargetMissing");
                 LogCutResult(scene, "copy target deleted", 0, 0, 0);
                 return false;
             }
@@ -5170,6 +5191,7 @@ namespace Viewer
                 }
 
                 // 기본 제출 거절은 기존 완료 실패 처리와 자원 해제를 유지한다.
+                StoreRejectionReason("SubmitRejected");
                 LogCutResult(scene, cutting.GetStatusText(), 0, 0, 0);
                 if (!m_OffsetCopy)
                 {
@@ -5204,6 +5226,7 @@ namespace Viewer
             }
 
             // 빈 기본 선택 결과는 복사와 절단 요청 없이 사유를 기록한다.
+            StoreRejectionReason("Empty");
             PatchLog("Skeletal patch publish skipped: no influenced triangles; no copy or cut requested\n");
             PatchLog("Skeletal patch cut result: rejected %s components=0 caps=0 uncapped=0 error=0 gap=0\n",
                 "no influenced triangles");
@@ -5236,6 +5259,7 @@ namespace Viewer
                 }
 
                 // 기본 요청의 revision 불일치 반환은 그대로 유지한다.
+                StoreRejectionReason("Stale");
                 PatchLog("SP7e discarded before break: revision mismatch\n");
                 return true;
             }
@@ -5259,6 +5283,7 @@ namespace Viewer
                 }
 
                 // 기본 요청의 패치 ID 소진 반환은 그대로 유지한다.
+                StoreRejectionReason("PatchIdExhausted");
                 PatchLog("SP7e rejected: patch id exhausted\n");
                 return true;
             }
@@ -6301,7 +6326,7 @@ namespace Viewer
         return true;
     }
 
-    // 미게시 요청의 자원을 정리한 뒤 실패와 정리 완료 시점의 시간을 기록한다.
+    // 미게시 자원을 정리하고 최종 거절만 HUD에 보존하며 정리 시간을 기록한다.
     void SkeletalPatchCopy::RejectCutResult(Scene& scene, const char* failure)
     {
         // 제출된 break는 결과 소비자가 소유하므로 사전 거절에서 건드리지 않는다.
@@ -6344,8 +6369,25 @@ namespace Viewer
         m_BoundaryWait = 0;
         m_Completed = true;
 
+        // 예약된 중간 Missing은 마지막 최종 거절 사유를 덮어쓰지 않는다.
+        StoreRejectionReason(failure);
+
         // quiet에서는 문자열 생성까지 생략하며 진단 실패가 완료 상태를 바꾸지 않는다.
         LogMultiRetry(failure);
+    }
+
+    // 로그의 quiet 설정과 독립적으로 최종 실패 종류와 재시도 여부를 값으로 보관한다.
+    void SkeletalPatchCopy::StoreRejectionReason(const char* failure)
+    {
+        // 다음 Update에서 재시도할 중간 거절은 HUD 상태를 바꾸지 않는다.
+        if (m_Retry.Scheduled) return;
+
+        // 기본 폰트로 읽을 수 있도록 재시도 표기는 ASCII로 덧붙인다.
+        m_LastRejectionReason = failure;
+        if (m_Retry.Attempt) m_LastRejectionReason += " (after retry)";
+
+        // HUD에 저장한 최종 문자열을 기존 PatchLog 파일에도 남긴다.
+        PatchLog("MAHUD reason=%s\n", m_LastRejectionReason.c_str());
     }
 
     // 실패와 실제 게시 결과의 벽시계 시간 및 재시도 여부를 파일 로그에 기록한다.
@@ -6462,7 +6504,7 @@ namespace Viewer
         }
     }
 
-    // batch 전체 Applied 뒤 몸체를 게시하고 재시도 성공 상태를 보관한다.
+    // batch 전체 Applied 뒤 몸체를 게시하고 HUD 거절을 지우며 성공 상태를 보관한다.
     bool SkeletalPatchCopy::ConsumeMultiBreak(Scene& scene)
     {
         // pause 중에는 결과를 소비하지 않고 기존 요청 ID를 보존한다.
@@ -6531,6 +6573,10 @@ namespace Viewer
         context.Finish();
         CutPerf::Mark("published");
         m_Retry.Outcome = "Published";
+
+        // 성공 게시로 HUD 사유를 비운 사실을 파일 로그에도 남긴다.
+        m_LastRejectionReason.clear();
+        PatchLog("MAHUD cleared\n");
 
         // 다중 경계 대응과 PS4 측정은 아직 지원하지 않음을 명시한다.
         PatchLog("MI4h2 boundary/PS4 measure N/A (multi)\n");
@@ -6641,7 +6687,7 @@ namespace Viewer
         }
     }
 
-    // 몸체 준비와 큐 호출 실패는 거절하고 큐 성공 뒤 진단 예외는 격리한다.
+    // 몸체 준비와 큐 실패는 HUD에 남기고 실제 게시 전에는 이전 거절을 보존한다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
         // 성능 로그에 마무리 단계 시작 시각과 CPU 구간을 남긴다.
@@ -6969,6 +7015,11 @@ namespace Viewer
             auto& context = GraphicsContext::Begin(L"Prepare separated skeletal patch B");
             piece->Update(context, *owner->GetModelInstance(), owner->GetTransform());
             context.Finish();
+
+            // 성공 게시로 HUD 사유를 비운 사실을 파일 로그에도 남긴다.
+            m_LastRejectionReason.clear();
+            PatchLog("MAHUD cleared\n");
+
             // 게시된 실제 월드 TRS의 변화를 읽어 단위와 변환 모드 적용을 확인한다.
             const Math::Vector3 actual = piece->GetWorldTransform(owner->GetTransform()).GetTranslation() - before;
             try
@@ -6982,7 +7033,8 @@ namespace Viewer
         }
         else
         {
-            // 실패한 절단은 더 이상 추출 출처를 사용하지 않는다.
+            // 실패한 절단은 HUD에 사유를 남기고 더 이상 추출 출처를 사용하지 않는다.
+            StoreRejectionReason(reason);
             m_SkinPatch.reset();
             PatchLog("Skeletal patch B gap not applied: %s\n", reason);
         }

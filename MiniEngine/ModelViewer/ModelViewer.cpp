@@ -2198,11 +2198,24 @@ void ModelViewer::RenderUI(GraphicsContext& context)
         m_CollisionDraw.Draw(context, m_Scene, m_Physics, m_Camera,
             float(g_OverlayBuffer.GetWidth()), float(g_OverlayBuffer.GetHeight()));
 
-    // 위상 아일랜드 시각화 중에는 기즈모와 도움말 글자를 그리지 않고 선만 남긴다.
+    // 위상 시각화의 조기 반환에서도 최종 거절 사유만 한 줄 남긴다.
     if (!m_SkeletalPatchCopy.GetTopologyViz().empty())
     {
+        // 일반 도움말은 생략하되 비어 있지 않은 거절은 같은 HUD 좌표에 표시한다.
+        const auto& rejection = m_SkeletalPatchCopy.GetLastRejectionReason();
+        if (!rejection.empty())
+        {
+            TextContext text(context);
+            text.Begin();
+            text.SetTextSize(22.0f);
+            text.ResetCursor(20.0f, 80.0f);
+            text.DrawFormattedString("Last skeletal cut rejection: %s\n", rejection.c_str());
+            text.End();
+        }
         return;
     }
+
+    // 일반 편집 경로는 기즈모와 절단 상태 및 마지막 거절을 함께 표시한다.
     m_Gizmo.Render(context, m_Scene, m_Target, m_Camera,
         float(g_OverlayBuffer.GetWidth()), float(g_OverlayBuffer.GetHeight()));
     TextContext text(context);
@@ -2213,6 +2226,8 @@ void ModelViewer::RenderUI(GraphicsContext& context)
     text.DrawString("Q: View/select (hide gizmo) | W: Move | E: Rotate | R: Local axis/center scale\n");
     text.DrawString("Cut Plane: cyan grid, click inside to select | Scale X/Z or center XZ (Y fixed)\n");
     text.DrawFormattedString("C: cut static meshes in plane area | %s\n",m_Cutting.GetStatusText());
+    if (!m_SkeletalPatchCopy.GetLastRejectionReason().empty())
+        text.DrawFormattedString("Last skeletal cut rejection: %s\n", m_SkeletalPatchCopy.GetLastRejectionReason().c_str());
     text.DrawFormattedString("H: collision hulls %s\n", bool(g_ShowCollision) ? "on" : "off");
     text.DrawFormattedString("P: physics %s | bodies: %zu\n",
         !m_Physics.IsSimulationEnabled() ? "disabled" : (bool(g_PhysicsRunning) ? "running" : "paused"),
