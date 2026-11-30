@@ -2513,7 +2513,7 @@ namespace Viewer
         return result;
     }
 
-    // 평면과 선택 본을 고정하고 제약 요청은 동일 대상의 남은 P만 추출한다.
+    // 이전 결과를 초기화하고 사용자 사각형과 제약 대상의 남은 P를 고정해 추출한다.
     void SkeletalPatchCopy::Request(const Scene& scene, const MeshCutting::CutPlaneData& requestedPlane, bool diagnostic,
         SkeletalJointMode mode, uint32_t diagnosticCase, PhysicsSystem* physics,
         const SkeletalPatchRequestConstraints& constraints)
@@ -2537,6 +2537,27 @@ namespace Viewer
             PatchLog("SP7b C waiting RequestId=%llu\n", m_RequestId);
             return;
         }
+        // 후속 재시도만 문맥과 시간을 이어받고 새 요청은 이전 예약을 버린다.
+        if (!m_Retry.Restarting)
+        {
+            m_Retry = {};
+            m_Retry.Constraints = constraints;
+            m_Retry.StartedMs = TopologyNowMs();
+        }
+        m_Retry.Restarting = false;
+        m_Retry.Plane = requestedPlane;
+
+        // 새 추출이 이전 완료 알림과 절단 결과를 소비하지 않도록 결과 상태를 비운다.
+        m_Completed = false;
+        m_Result = {};
+        m_CutPending = m_CutInFlight = false;
+        m_ReadyCaps = m_ReadyUncapped = 0;
+        m_LastBreakStatus = BreakStatus::NotReady;
+        m_MultiBefore.clear();
+        m_PendingDetachRoots.clear();
+        m_Removal.clear();
+        m_SourceRevision.reset();
+        m_MaskRevision = 0;
         m_MultiBreaks.clear();
         m_MultiPieces.clear();
         m_MultiPrepare = false;
@@ -2576,11 +2597,7 @@ namespace Viewer
             m_MultiPrepare = false;
 
             // 이전 요청의 진단 snapshot을 조회하지 않고 기존 거절 형식으로 안전하게 남긴다.
-            WritePatchLogSafely([reason]()
-            {
-                // 사유는 동기 문자열 생성이 끝날 때까지 호출자가 보존한다.
-                return std::string("MAREJ kind=") + reason + " retry=0\n";
-            });
+            LogMultiRetry(reason);
         };
         if (constrained && (constraints.Owner == InvalidObjectId || constraints.Component == InvalidComponentId
             || mode == SkeletalJointMode::Influence))
@@ -4441,6 +4458,9 @@ namespace Viewer
     // 다음 Static 후보 조회 전에 작업 무효화와 owner 삭제를 완료한다.
     void SkeletalPatchCopy::Reset(Scene& scene, PhysicsSystem& physics, CuttingSystem& cutting)
     {
+        // 명시적 초기화는 아직 시작하지 않은 재시도도 취소한다.
+        m_Retry = {};
+
         // 추출 완료를 기다려 임시 자원을 해제하고 미게시 배치 snapshot도 버린다.
         m_Job.Cancel();
         m_ReadyCut.reset();
@@ -4799,9 +4819,43 @@ namespace Viewer
         });
     }
 
-    // 복사본을 절단하고 break 성공 시 A/B의 전용 스키닝 PG를 게시한다.
+    // 복사본을 절단하고 재시도 실패는 정리하며 실제 게시 결과를 기록한다.
     bool SkeletalPatchCopy::Update(Scene& scene, CuttingSystem& cutting, SkeletalPatchResult& result)
     {
+        // Missing 정리가 끝난 다음 프레임에 고정 대상과 revision을 확인하고 다시 추출한다.
+        if (m_Retry.Scheduled)
+        {
+            m_Retry.Scheduled = false;
+            m_Retry.Attempt = 1;
+            m_Retry.RetryStartedMs = TopologyNowMs();
+            m_Retry.Logged = false;
+            const auto* owner = scene.FindObject(m_Retry.Constraints.Owner);
+            const auto* source = owner ? owner->FindMeshComponent(m_Retry.Constraints.Component) : nullptr;
+            if (!source || source->GetGeometry() != m_Retry.Revision
+                || (source->GetTriangleMask() ? source->GetTriangleMask()->Revision : 0) != m_Retry.MaskRevision)
+            {
+                RejectCutResult(scene, "RetryStale");
+            }
+            else
+            {
+                // Request가 멤버 문맥을 변경하므로 인자를 값으로 보관하고 완료 알림을 지운다.
+                m_Retry.Restarting = true;
+                m_Completed = false;
+                try
+                {
+                    const auto retry = m_Retry;
+                    Request(scene, retry.Plane, retry.Diagnostic, retry.Mode, retry.DiagnosticCase,
+                        retry.Physics, retry.Constraints);
+                    if (!IsPending()) RejectCutResult(scene, "RetryPrepareFailed");
+                }
+                catch (...)
+                {
+                    // 재시도 준비 예외도 두 번째 예약 없이 무변경 거절로 끝낸다.
+                    RejectCutResult(scene, "RetryPrepareException");
+                }
+            }
+        }
+
         // 압축과 취소 작업은 기존 게시 진행 여부와 관계없이 매 프레임 회수한다.
         PollBodyCompaction();
         PruneDetachHistory(scene);
@@ -4979,6 +5033,7 @@ namespace Viewer
                     context.Finish();
                     LogStaleSkin(*owner, state, publishedRequest);
                     CutPerf::Mark("published");
+                    m_Retry.Outcome = "Published";
 
                     // 게시된 조각이 상주시키는 버퍼의 논리·할당 크기를 성능 로그에만 남긴다.
                     if (CutPerf::Enabled())
@@ -5022,7 +5077,12 @@ namespace Viewer
                     }
                 }
                 else
+                {
+                    // 실제 폐기 원인을 보관해 재시도 완료가 성공으로 기록되지 않게 한다.
+                    m_Retry.Outcome = !current ? "PublishStale"
+                        : status != BreakStatus::Applied ? "BreakRejected" : "PublishTargetMismatch";
                     PatchLog("SP7e discarded BreakStatus=%u revisionMatch=%u originalUntouched=1\n", unsigned(status), current);
+                }
                 if (staging)
                     scene.DeleteObject(m_CopyOwner);
                 m_CopyOwner = 0;
@@ -5053,9 +5113,13 @@ namespace Viewer
                 PatchLog("Skeletal patch static placement PASS: no dynamic bodies, offset and gap preserved\n");
             result = m_Result;
 
+            // 재시도가 완료된 경우 실제 게시 성공 또는 실패 종류와 시간을 기록한다.
+            if (m_Retry.Attempt && !m_Retry.Logged) LogMultiRetry(m_Retry.Outcome);
+
             // 완료 반환 전에 요청 전용 상태를 초기화한다.
             m_Completed = false;
             m_ForcedSingle = false;
+            m_Retry = {};
             return true;
         }
 
@@ -5069,6 +5133,14 @@ namespace Viewer
             auto* component = owner && !owner->GetMeshComponents().empty() ? owner->GetMeshComponents().front().get() : nullptr;
             if (!component)
             {
+                // 재시도 대상 삭제는 snapshot까지 공통 거절 경로로 정리한다.
+                if (m_Retry.Attempt)
+                {
+                    RejectCutResult(scene, "RetryTargetMissing");
+                    return false;
+                }
+
+                // 기본 요청은 기존 완료 기록과 반환 흐름을 유지한다.
                 LogCutResult(scene, "copy target deleted", 0, 0, 0);
                 return false;
             }
@@ -5090,7 +5162,14 @@ namespace Viewer
                 static_cast<unsigned long long>(m_CopyOwner));
             if (!m_CutInFlight)
             {
-                // 제출 거절도 완료 실패로 처리하고 숨긴 준비물을 즉시 해제한다.
+                // 재시도 제출 거절은 준비물과 snapshot을 공통 경로로 정리한다.
+                if (m_Retry.Attempt)
+                {
+                    RejectCutResult(scene, "RetrySubmitRejected");
+                    return false;
+                }
+
+                // 기본 제출 거절은 기존 완료 실패 처리와 자원 해제를 유지한다.
                 LogCutResult(scene, cutting.GetStatusText(), 0, 0, 0);
                 if (!m_OffsetCopy)
                 {
@@ -5117,7 +5196,14 @@ namespace Viewer
         m_SelectedNode = m_Job.SelectedNode();
         if (!result.PatchTriangles)
         {
-            // 빈 선택 결과는 복사와 절단 요청 없이 사유를 기록한다.
+            // 빈 재시도 추출은 공통 정리 뒤 다음 Update에서 완료를 한 번 반환한다.
+            if (m_Retry.Attempt)
+            {
+                RejectCutResult(scene, "RetryEmpty");
+                return false;
+            }
+
+            // 빈 기본 선택 결과는 복사와 절단 요청 없이 사유를 기록한다.
             PatchLog("Skeletal patch publish skipped: no influenced triangles; no copy or cut requested\n");
             PatchLog("Skeletal patch cut result: rejected %s components=0 caps=0 uncapped=0 error=0 gap=0\n",
                 "no influenced triangles");
@@ -5142,6 +5228,14 @@ namespace Viewer
             if (!source || source->GetGeometry() != m_SourceRevision
                 || (source->GetTriangleMask() ? source->GetTriangleMask()->Revision : 0) != m_MaskRevision)
             {
+                // 재시도 중 변경된 원본은 게시 없이 snapshot과 준비 상태를 정리한다.
+                if (m_Retry.Attempt)
+                {
+                    RejectCutResult(scene, "RetryStale");
+                    return false;
+                }
+
+                // 기본 요청의 revision 불일치 반환은 그대로 유지한다.
                 PatchLog("SP7e discarded before break: revision mismatch\n");
                 return true;
             }
@@ -5157,6 +5251,14 @@ namespace Viewer
                 patchId = std::max(patchId, value & 65535u);
             if (++patchId > 65535u)
             {
+                // 재시도 중 패치 ID 소진도 다른 추출 실패와 같은 정리를 거친다.
+                if (m_Retry.Attempt)
+                {
+                    RejectCutResult(scene, "RetryPatchIdExhausted");
+                    return false;
+                }
+
+                // 기본 요청의 패치 ID 소진 반환은 그대로 유지한다.
                 PatchLog("SP7e rejected: patch id exhausted\n");
                 return true;
             }
@@ -5236,7 +5338,7 @@ namespace Viewer
 
     // 실제 loop를 재라벨하고 다중 또는 강제 단일 P의 Missing을 실패값으로 반환한다.
     static RelabelResult RelabelCapLoops(const CutResultEntry& result, SkeletalPatchBuffers& patch,
-        const MeshCutting::CutPlaneData& plane, bool forcedSingle = false) try
+        const MeshCutting::CutPlaneData& plane, bool forcedSingle = false, uint32_t attempt = 0) try
     {
         // 함수 전체 CPU 시간을 기존 성능 로그 옵션에서만 기록한다.
         CutPerf::Cpu cutPerfCpu("RelabelCapLoops");
@@ -5265,10 +5367,11 @@ namespace Viewer
         }
         std::map<uint32_t, uint32_t> owners;
 
-        // 다중 절단의 첫 P를 누락시켜 게시 전 거절 경로를 검증한다.
+        // 값 1은 모든 시도, 값 2는 최초 시도의 첫 P만 누락시킨다.
         uint32_t missing = 0;
         CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
-        const bool injectMissing = missing && patch.Crossings.size() > 1;
+        const bool injectMissing = (missing == 1 || (missing == 2 && attempt == 0))
+            && (patch.Crossings.size() > 1 || forcedSingle);
         for (uint32_t i = 0; i < patch.Crossings.size(); ++i)
         {
             const auto& crossing = patch.Crossings[i];
@@ -6028,7 +6131,7 @@ namespace Viewer
         m_BodyState = PatchBodyState::InProgress;
     }
 
-    // 요청 소유 결과는 null·복사 예외까지 거절로 소비하여 Static 발행 집계에서 제외한다.
+    // 결과 실패는 거절로 소비하고 Missing 재시도는 원래 사용자 사각형을 유지한다.
     bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
         // 새 C로 삭제한 이전 복사본의 늦은 결과도 격리한다.
@@ -6084,16 +6187,33 @@ namespace Viewer
                     // 다중·강제 단일 loop 실패는 게시 전에 거절하고 기본 단일 P 동작은 유지한다.
                     uint32_t missing = 0;
                     CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
-                    const bool checkMissing = missing && m_BodySides.size() > 2;
+                    const bool checkMissing = missing && (m_BodySides.size() > 2 || m_ForcedSingle);
                     const auto preparedOwner = m_CopyOwner;
                     const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
                     const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
-                    const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle);
+                    const auto relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle, m_Retry.Attempt);
                     if ((m_BodySides.size() > 2 || m_ForcedSingle) && relabel.Failure != LoopFailure::None)
                     {
                         const char* failure = relabel.Failure == LoopFailure::Missing ? "Missing"
                             : relabel.Failure == LoopFailure::SharedLoop ? "SharedLoop"
                             : relabel.Failure == LoopFailure::IslandConflict ? "IslandConflict" : "RelabelException";
+                        // 정리가 revision과 Missing 목록을 지우기 전에 재요청 입력을 값으로 복사한다.
+                        if (relabel.Failure == LoopFailure::Missing && m_Retry.Attempt == 0)
+                        {
+                            auto retry = m_Retry;
+                            retry.Constraints.ExcludedParents.insert(relabel.MissingLoopParents.begin(), relabel.MissingLoopParents.end());
+                            retry.Constraints.HasForcedSingle = false;
+                            retry.Constraints.Owner = m_Break.Owner;
+                            retry.Constraints.Component = m_SourceMesh;
+                            retry.Mode = m_Mode;
+                            retry.Diagnostic = m_Diagnostic;
+                            retry.DiagnosticCase = m_DiagnosticCase;
+                            retry.Physics = m_Physics;
+                            retry.Revision = m_SourceRevision;
+                            retry.MaskRevision = m_MaskRevision;
+                            retry.Scheduled = true;
+                            m_Retry = std::move(retry);
+                        }
                         RejectCutResult(scene, failure);
 
                         // 기존 skin 실패 주입처럼 원본·이력과 요청 정리 결과를 대조한다.
@@ -6132,7 +6252,7 @@ namespace Viewer
                 catch (const std::exception& error)
                 {
                     // 다중 요청의 loop 처리·분류 예외는 side 폴백 없이 공통 거절로 소비한다.
-                    if (m_BodySides.size() > 2)
+                    if (m_BodySides.size() > 2 || m_ForcedSingle)
                     {
                         RejectCutResult(scene, error.what());
                         return true;
@@ -6181,7 +6301,7 @@ namespace Viewer
         return true;
     }
 
-    // 미게시 요청을 취소하고 loop·준비·기존 거절의 자원과 플래그를 함께 정리한다.
+    // 미게시 요청의 자원을 정리한 뒤 실패와 정리 완료 시점의 시간을 기록한다.
     void SkeletalPatchCopy::RejectCutResult(Scene& scene, const char* failure)
     {
         // 제출된 break는 결과 소비자가 소유하므로 사전 거절에서 건드리지 않는다.
@@ -6225,10 +6345,26 @@ namespace Viewer
         m_Completed = true;
 
         // quiet에서는 문자열 생성까지 생략하며 진단 실패가 완료 상태를 바꾸지 않는다.
-        WritePatchLogSafely([failure]()
+        LogMultiRetry(failure);
+    }
+
+    // 실패와 실제 게시 결과의 벽시계 시간 및 재시도 여부를 파일 로그에 기록한다.
+    void SkeletalPatchCopy::LogMultiRetry(const char* failure)
+    {
+        // quiet에서는 문자열과 시간 집계를 생략하고 완료 중복 기록만 막는다.
+        m_Retry.Logged = !m_Retry.Scheduled;
+        WritePatchLogSafely([&]()
         {
-            // 호출자의 실패 문자열은 동기 로그 생성이 끝날 때까지 유효하다.
-            return std::string("MAREJ kind=") + failure + " retry=0\n";
+            // 최초 실패와 재시도 실패 모두 정리 뒤 이 시각을 끝점으로 삼는다.
+            const double now = TopologyNowMs();
+            if (m_Retry.Scheduled) m_Retry.FirstMs = now - m_Retry.StartedMs;
+            const double first = m_Retry.Attempt || m_Retry.Scheduled ? m_Retry.FirstMs : now - m_Retry.StartedMs;
+            const double retry = m_Retry.Attempt ? now - m_Retry.RetryStartedMs : 0;
+            std::ostringstream line;
+            line << "MAREJ kind=" << failure << " retry=" << (m_Retry.Scheduled || m_Retry.Attempt != 0)
+                << " attempt=" << m_Retry.Attempt << " first_ms=" << first
+                << " retry_ms=" << retry << " total_ms=" << now - m_Retry.StartedMs << '\n';
+            return line.str();
         });
     }
 
@@ -6326,7 +6462,7 @@ namespace Viewer
         }
     }
 
-    // batch 전체 Applied 뒤 합집합 mask와 비어 있지 않은 몸체를 함께 게시한다.
+    // batch 전체 Applied 뒤 몸체를 게시하고 재시도 성공 상태를 보관한다.
     bool SkeletalPatchCopy::ConsumeMultiBreak(Scene& scene)
     {
         // pause 중에는 결과를 소비하지 않고 기존 요청 ID를 보존한다.
@@ -6394,6 +6530,7 @@ namespace Viewer
         scene.PrepareMeshes(context);
         context.Finish();
         CutPerf::Mark("published");
+        m_Retry.Outcome = "Published";
 
         // 다중 경계 대응과 PS4 측정은 아직 지원하지 않음을 명시한다.
         PatchLog("MI4h2 boundary/PS4 measure N/A (multi)\n");
@@ -6515,6 +6652,14 @@ namespace Viewer
         const char* reason = result.Status == CutResultStatus::Published ? "published A/B" :
             result.Reason ? result.Reason : result.Error & 1 ? "finite rectangle endpoints outside" :
             result.Error ? "cutter fatal error; original copy kept" : "no split; original copy kept";
+
+        // 재시도 절단 자체가 실패하면 새 예약 없이 준비물까지 폐기한다.
+        if (m_Retry.Attempt && result.Status != CutResultStatus::Published)
+        {
+            RejectCutResult(scene, reason);
+            return;
+        }
+
         if (result.Status == CutResultStatus::Published)
         {
             // body 0/1은 A/B이며 cutter side 순서와 독립이다.
@@ -6681,6 +6826,11 @@ namespace Viewer
                     : compacted->Triangles.size() != 2 ? "invalid compacted body count"
                     : !compacted->Triangles[0] || !compacted->Triangles[1] ? "empty compacted body" : nullptr;
                 const bool fallback = fallbackReason != nullptr;
+
+                // 재시도 단일 P는 압축 실패를 기존 side 결과로 대체하지 않는다.
+                if (m_Retry.Attempt && fallback)
+                    throw std::runtime_error("Retry body compaction failed");
+
                 if (!m_OffsetCopy && !fallback)
                 {
                     // 공통 revision 생성과 몸체별 section 선택 시간을 합산한다.
@@ -6730,6 +6880,10 @@ namespace Viewer
                             // 몸체별 skin 생성의 전체 CPU 비용을 각각 기록한다.
                             CutPerf::Cpu cutPerfSkin(body == 0 ? "FinishCutResult-piece-skin-A" : "FinishCutResult-piece-skin-B");
                             BuildPieceSkin(*piece, *piece->GetGeometry()->GetGenerated(), *m_SkinPatch, body);
+
+                            // 재시도 준비 실패는 기본 단일 P의 폴백을 사용하지 않는다.
+                            if (m_Retry.Attempt && (!piece->PatchSkin || !piece->PatchSkin->VertexCount))
+                                throw std::runtime_error("Retry body skin preparation failed");
                         }
                     }
                 }

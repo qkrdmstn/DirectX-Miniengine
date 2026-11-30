@@ -196,7 +196,7 @@ namespace Viewer
         bool IsPending() const
         {
             // 추출부터 절단 결과 소비까지 같은 요청으로 취급한다.
-            return m_ReadyCut || m_Job.IsPending() || m_CutPending || m_CutInFlight || m_Completed || m_RequestId || m_BoundaryWait;
+            return m_Retry.Scheduled || m_ReadyCut || m_Job.IsPending() || m_CutPending || m_CutInFlight || m_Completed || m_RequestId || m_BoundaryWait;
         }
         // 제거 상태를 게시하지 않는 unmask 시연의 후속 C 차단 여부를 읽는다.
         bool IsUnmaskDemoPublished() const
@@ -340,6 +340,22 @@ namespace Viewer
         void VerifyStale(const Scene& scene, PhysicsSystem& physics);
         // 최종 컴포넌트 수와 cap 진단을 기록한다.
         void LogCutResult(const Scene& scene, const char* reason, uint32_t caps, uint32_t uncapped, uint32_t error);
+        struct MultiRetryState
+        {
+            SkeletalPatchRequestConstraints Constraints;
+            MeshCutting::CutPlaneData Plane; // 추출 뒤 넓힌 평면과 별개인 원래 요청 사각형이다.
+            SkeletalJointMode Mode = SkeletalJointMode::Rig;
+            bool Diagnostic = false, Scheduled = false, Restarting = false;
+            uint32_t DiagnosticCase = UINT32_MAX, Attempt = 0, MaskRevision = 0;
+            std::shared_ptr<const GeometryRevision> Revision;
+            PhysicsSystem* Physics = nullptr;
+            double StartedMs = 0, FirstMs = 0, RetryStartedMs = 0;
+            bool Logged = false;
+            const char* Outcome = "PublishFailed"; // 실제 게시 지점에서만 성공으로 바꾼다.
+        };
+        MultiRetryState m_Retry;
+        // 실패 종류와 예약 여부 및 각 시도 시간을 기존 파일 로그에 남긴다.
+        void LogMultiRetry(const char* failure);
         SkeletalPatchJob m_Job;
         PhysicsSystem* m_Physics = nullptr;
         std::shared_ptr<const GeometryRevision> m_SourceRevision;
