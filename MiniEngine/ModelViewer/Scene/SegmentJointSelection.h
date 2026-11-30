@@ -8,6 +8,7 @@
 #include <utility>
 #include <map>
 #include <tuple>
+#include <functional>
 
 namespace Viewer
 {
@@ -274,13 +275,37 @@ namespace Viewer
         uint32_t ChildSide = 0; // 부모에서 자식으로 향하는 B_i 반공간이다.
     };
 
-    // 무한 평면 교차 P_i 중 조상이 선택되지 않은 최상위 집합을 NodeId 순서로 반환한다.
+    enum class DetachedEdgeReason { None, Broken, Detached };
+    using DetachedEdgeFn = std::function<DetachedEdgeReason(uint32_t, uint32_t)>;
+    struct CrossingSelectionDiagnostics
+    {
+        uint32_t Before = 0, After = 0, Rect = 0, Broken = 0, Detached = 0;
+        std::vector<std::tuple<uint32_t, uint32_t, const char*>> Excluded;
+    };
+
+    // 부모 체인을 제한된 횟수만 걸어 분리 root의 subtree 소속을 판정한다.
+    inline bool IsInJointSubtree(const std::vector<uint32_t>& parents, uint32_t root, uint32_t node)
+    {
+        // 잘못된 노드와 순환 계층은 탐색 범위 밖으로 제한한다.
+        for (size_t depth = 0; node < parents.size() && depth < parents.size(); ++depth)
+        {
+            if (node == root)
+                return true;
+            node = parents[node];
+        }
+        return false;
+    }
+
+    // 유한 사각형과 분리 검사를 통과한 최상위 P 집합을 NodeId 순서로 반환한다.
     inline std::vector<CrossingJoint> SelectCrossingJoints(const std::vector<uint32_t>& parents,
         const std::vector<Math::Vector3>& positions, const std::vector<std::vector<uint32_t>>& palettes,
-        const MeshCutting::CutPlaneData& plane, const std::vector<uint8_t>& influencing)
+        const MeshCutting::CutPlaneData& plane, const std::vector<uint8_t>& influencing,
+        const DetachedEdgeFn& isDetached = {}, CrossingSelectionDiagnostics* diagnostics = nullptr)
     {
         // 유한 선택기와 같은 유효 조상을 사용하며 잘못된 입력은 빈 집합으로 거절한다.
         using namespace Math;
+        if (diagnostics)
+            *diagnostics = {};
         std::vector<uint32_t> skinParents;
         std::vector<bool> hasChild;
         if (positions.size() != parents.size()
@@ -289,7 +314,7 @@ namespace Viewer
         std::vector<CrossingJoint> candidates(parents.size());
         const Vector3 center = (plane.WorldCorners[0] + plane.WorldCorners[2]) * 0.5f;
 
-        // 같은 P의 교차는 중심에 가장 가까운 자식을 보존하고 동점은 작은 자식 번호로 정한다.
+        // 자식별 사각형·분리 검사를 먼저 적용한 뒤 같은 P의 가장 가까운 교차를 보존한다.
         for (uint32_t child = 0; child < parents.size(); ++child)
         {
             const uint32_t parent = skinParents[child];
@@ -301,6 +326,26 @@ namespace Viewer
                 Dot(Vector4(positions[child], 1), plane.WorldPlane), fraction, side))
                 continue;
             const Vector3 hit = positions[parent] + (positions[child] - positions[parent]) * fraction;
+            const Vector3 local(plane.WorldToPlane * Vector4(hit, 1));
+            const bool outside = std::abs(float(local.GetX())) > plane.HalfWidth
+                || std::abs(float(local.GetZ())) > plane.HalfHeight;
+            const auto reason = !outside && isDetached ? isDetached(parent, child) : DetachedEdgeReason::None;
+
+            // 진단을 요청한 경우에만 필터 전 후보와 제외 사유를 집계한다.
+            if (diagnostics)
+            {
+                ++diagnostics->Before;
+                diagnostics->Rect += outside;
+                diagnostics->Broken += reason == DetachedEdgeReason::Broken;
+                diagnostics->Detached += reason == DetachedEdgeReason::Detached;
+                if (outside || reason != DetachedEdgeReason::None)
+                    diagnostics->Excluded.emplace_back(parent, child, outside ? "rect"
+                        : reason == DetachedEdgeReason::Broken ? "broken" : "detached");
+            }
+            if (outside || reason != DetachedEdgeReason::None)
+                continue;
+
+            // 유효 자식끼리만 대표를 비교하고 동점은 작은 자식 번호를 유지한다.
             auto& candidate = candidates[parent];
             if (candidate.NodeId != UINT32_MAX
                 && float(LengthSquare(hit - center)) >= float(LengthSquare(candidate.Intersection - center)))
@@ -327,6 +372,10 @@ namespace Viewer
             if (!covered)
                 result.push_back(candidate);
         }
+
+        // 조상 중복 제거가 끝난 최종 후보 수만 진단에 기록한다.
+        if (diagnostics)
+            diagnostics->After = static_cast<uint32_t>(result.size());
         return result;
     }
 

@@ -21,10 +21,10 @@ static void Check(bool condition, const char* message)
         throw std::runtime_error(message);
 }
 
-// 무한 평면 교차 집합과 자손이 있는 단일 루트의 기존 선택 마스크 동등성을 검증한다.
+// 유한 사각형·분리 필터와 자손이 있는 단일 루트의 기존 선택 마스크 동등성을 검증한다.
 static void CheckCrossingJoints()
 {
-    // 형제 P 둘의 교점은 유한 사각형 밖에 있어도 모두 선택한다.
+    // 사각형 밖의 형제 교점을 제외하고 넓힌 사각형에서는 기존 snapshot을 보존한다.
     MeshCutting::CutPlaneData plane;
     Check(MeshCutting::TryBuildCutPlaneData({2, 2}, AffineTransform(kIdentity), plane), "multi plane");
     const std::vector<uint32_t> parents = {UINT32_MAX, 0, 0, 1, 2};
@@ -32,9 +32,15 @@ static void CheckCrossingJoints()
         Vector3(4, -1, 0), Vector3(-4, 1, 0), Vector3(4, 1, 0)};
     const std::vector<std::vector<uint32_t>> palettes = {{0, 1, 2, 3, 4, 1}, {2, 4}};
     const std::vector<uint8_t> influencing(5, 1);
+    Viewer::CrossingSelectionDiagnostics diagnostics;
+    Check(Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing, {}, &diagnostics).empty(),
+        "siblings outside finite rectangle excluded");
+    Check(diagnostics.Before == 2 && diagnostics.After == 0 && diagnostics.Rect == 2,
+        "rectangle exclusion diagnostics");
+    Check(MeshCutting::TryBuildCutPlaneData({100, 100}, AffineTransform(kIdentity), plane), "wide multi plane");
     const auto siblings = Viewer::SelectCrossingJoints(parents, positions, palettes, plane, influencing);
     Check(siblings.size() == 2 && siblings[0].NodeId == 1 && siblings[1].NodeId == 2,
-        "two sibling P roots outside finite rectangle");
+        "two sibling P roots inside finite rectangle");
     Check(siblings[0].ChildNodeId == 3 && siblings[1].ChildNodeId == 4
         && siblings[0].ChildSide == 0 && siblings[1].ChildSide == 0, "sibling snapshots and B sides");
     std::printf("MI4a siblings P={%u,%u} child={%u,%u} Bside={%u,%u}\n",
@@ -122,6 +128,30 @@ static void CheckCrossingJoints()
         {Vector3(0, -1, 0), Vector3(4, 1, 0), Vector3(0, 1, 0), Vector3(0, 1, 0)},
         {{3, 2, 1, 0}}, plane, {1, 1, 1, 1});
     Check(branch.size() == 1 && branch[0].ChildNodeId == 2, "same P nearest child and stable tie");
+
+    // 가장 가까운 자식이 분리되어도 같은 P의 다른 유효 자식은 대표로 남긴다.
+    const auto detached = [](uint32_t, uint32_t child)
+    {
+        // 첫 자식만 분리된 상태를 주입한다.
+        return child == 1 ? Viewer::DetachedEdgeReason::Detached : Viewer::DetachedEdgeReason::None;
+    };
+    const auto remaining = Viewer::SelectCrossingJoints({UINT32_MAX, 0, 0},
+        {Vector3(0, -1, 0), Vector3(0, 1, 0), Vector3(2, 1, 0)}, {{0, 1, 2}}, plane,
+        {1, 1, 1}, detached);
+    Check(remaining.size() == 1 && remaining[0].ChildNodeId == 2, "detach before parent representative");
+
+    // 끊긴 조상 후보를 먼저 제외하면 교차하는 자손 P가 중복 제거에서 살아남는다.
+    const auto broken = [](uint32_t parent, uint32_t)
+    {
+        // 조상 P만 파손 상태로 주입한다.
+        return parent == 0 ? Viewer::DetachedEdgeReason::Broken : Viewer::DetachedEdgeReason::None;
+    };
+    Viewer::CrossingSelectionDiagnostics brokenDiagnostics;
+    const auto liveDescendant = Viewer::SelectCrossingJoints({UINT32_MAX, 0, 1},
+        {Vector3(0, -1, 0), Vector3(0, 1, 0), Vector3(0, -1, 0)}, {{0, 1, 2}}, plane,
+        {1, 1, 1}, broken, &brokenDiagnostics);
+    Check(liveDescendant.size() == 1 && liveDescendant[0].NodeId == 1
+        && brokenDiagnostics.Broken == 1, "broken filter before ancestor dedup");
 
     // 허용오차 끝점은 격자 교차 함수와 같은 방향을 쓰고 공면과 미교차는 제외한다.
     for (bool flip : {false, true})

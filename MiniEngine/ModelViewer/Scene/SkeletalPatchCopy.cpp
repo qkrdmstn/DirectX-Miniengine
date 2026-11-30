@@ -2432,7 +2432,8 @@ namespace Viewer
 
     // 요청 평면에서 교차하는 최상위 P와 자식 방향을 component-local 공간으로 선택한다.
     static UnionCutRequest SelectMultiCut(const MeshComponent& source, const Math::Matrix4& world,
-        const std::vector<NodeId>& parents, const MeshCutting::CutPlaneData& plane)
+        const std::vector<NodeId>& parents, const MeshCutting::CutPlaneData& plane,
+        const DetachedEdgeFn& isDetached = {})
     {
         // 공통 skin frame으로 모든 본 위치와 section 팔레트를 모은다.
         using namespace Math;
@@ -2467,7 +2468,7 @@ namespace Viewer
                 model.m_JointIndices.get() + mesh.startJoint + mesh.numJoints);
         }
 
-        // 무한 평면의 최상위 교차 집합과 자식 snapshot을 고정한다.
+        // 유한 사각형과 분리 필터를 통과한 최상위 교차 집합과 자식 snapshot을 고정한다.
         UnionCutRequest result;
         result.Plane = plane;
         result.Plane.WorldPlane = Transpose(world) * plane.WorldPlane;
@@ -2477,12 +2478,31 @@ namespace Viewer
         {
             corner = Vector3(inverseWorld * Vector4(corner, 1));
         }
-        for (const auto& crossing : SelectCrossingJoints(parents, positions, palettes,
-            result.Plane, model.m_InfluencingJoints))
+        CrossingSelectionDiagnostics diagnostics;
+        const auto crossings = SelectCrossingJoints(parents, positions, palettes,
+            result.Plane, model.m_InfluencingJoints, isDetached, CutPerf::Quiet() ? nullptr : &diagnostics);
+        for (const auto& crossing : crossings)
         {
             result.Roots.push_back(crossing.NodeId);
             result.Children.push_back(crossing.ChildNodeId);
             result.ChildSides.push_back(crossing.ChildSide);
+        }
+
+        // quiet에서는 진단 집계와 제외 목록·최종 P 문자열 계산을 모두 생략한다.
+        if (!CutPerf::Quiet())
+        {
+            std::string excluded;
+            for (const auto& edge : diagnostics.Excluded)
+                excluded += " P" + std::to_string(std::get<0>(edge)) + "/child"
+                    + std::to_string(std::get<1>(edge)) + ":" + std::get<2>(edge);
+
+            // 최종 P 목록을 제외 사유와 함께 한 줄로 출력한다.
+            std::string roots;
+            for (uint32_t root : result.Roots)
+                roots += " P" + std::to_string(root);
+            PatchLog("MASEL before=%u after=%u rect=%u broken=%u detached=%u excluded={%s} final={%s}\n",
+                diagnostics.Before, diagnostics.After, diagnostics.Rect, diagnostics.Broken,
+                diagnostics.Detached, excluded.c_str(), roots.c_str());
         }
         return result;
     }
@@ -2780,8 +2800,23 @@ namespace Viewer
             }
             else
             {
-                unionCut = SelectMultiCut(*mesh, sourceWorld,
-                    target->GetModelInstance()->GetPoseParents(), plane);
+                // 현재 owner·모델의 이력과 P의 incoming 상태를 자식별 후보 검사에 전달한다.
+                const auto& parents = target->GetModelInstance()->GetPoseParents();
+                const auto isDetached = [&](uint32_t parent, uint32_t child)
+                {
+                    // child가 이미 분리된 subtree에 속하면 해당 이력을 우선 기록한다.
+                    for (const auto& record : m_DetachHistory)
+                        if (record.Owner == target->GetId() && record.SourceModel.lock() == mesh->GetGeometry()->GetSource()
+                            && IsInJointSubtree(parents, record.RootNode, child))
+                            return DetachedEdgeReason::Detached;
+
+                    // 미등록 rig는 통과하고 실제 끊긴 incoming constraint만 제외한다.
+                    if (physics && physics->GetSkeletalPhysics().FindIncomingJoint(target->GetId(), parent).Status
+                        == IncomingJointStatus::AlreadyBroken)
+                        return DetachedEdgeReason::Broken;
+                    return DetachedEdgeReason::None;
+                };
+                unionCut = SelectMultiCut(*mesh, sourceWorld, parents, plane, isDetached);
             }
             m_MultiPrepare = unionCut.Roots.size() > 1;
             if (!m_MultiPrepare)
@@ -4434,14 +4469,8 @@ namespace Viewer
         // NodeId의 부모 체인으로 이번 분리 subtree 소속을 판정한다.
         const auto inside = [&parents, &record](uint32_t node)
         {
-            // 잘못된 노드는 subtree에 포함하지 않는다.
-            for (size_t depth = 0; node < parents.size() && depth < parents.size(); ++depth)
-            {
-                if (node == record.RootNode)
-                    return true;
-                node = parents[node];
-            }
-            return false;
+            // 선택기와 같은 부모 체인 탐색으로 subtree 소속을 판정한다.
+            return IsInJointSubtree(parents, record.RootNode, node);
         };
 
         // 새 A 팔레트는 게시 프레임 입력으로 한 번 만들어 슬롯 진단의 기준으로 쓴다.
