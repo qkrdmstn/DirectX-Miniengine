@@ -24,6 +24,10 @@
 
 CA-4b 재측정에서 CesiumMan 셀 03 dedup이 `B=[] notSeparated=[P3]`, 상체 성분 0(3092삼각형)이 독립이다. loop 기반 규칙에서도 척추 P3의 B가 비는 이유(P3 교점을 감싼 loop, 그 loop의 자식 쪽 성분, 성분 0의 root anchor 여부)를 CA-4c1에서 MAANCH 진단으로 확정하고, 규칙 수정이 필요하면 CA-4c2 순수 함수에 반영한다. 셀 03 목표는 CesiumMan도 A·B_척추·B_양팔이다.
 
+CA-4c1 진단 결과: CesiumMan 셀 03 `MAOWN why P=3 loops=[0:0:3] rootAnchorComps=[0,3]`. P3 loop의 자식 쪽 성분 0(상체)에도 root 지배 삼각형이 있어 root 성분으로 분류되고, 면적이 작아 A가 아니므로 독립이 됐다.
+
+결정(Opus, 2026-12-01): CA-4c2 `ComponentOwnership`에서는 A가 아닌 root anchor 성분이라도 P loop의 자식 쪽이면 그 P의 B로 둔다(가장 깊은 P 우선은 그대로). loop 자식 쪽이 아닌 나머지 root 성분만 독립이다. A 성분은 어떤 loop의 자식 쪽이어도 B가 되지 않는다. CA-4b 리뷰 때의 "root 성분은 B 제외" 규칙은 CesiumMan처럼 root 가중치가 상체까지 퍼진 rig에서 척추를 놓치므로 이 규칙으로 바꾼다. `AnchorClassify::Classify`(진단)는 비교용으로 그대로 두고 MAOWN 표만 새 규칙을 쓴다.
+
 ## 단계 (각 약 300줄; Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋)
 
 | 단계 | 내용 | 검증 |
