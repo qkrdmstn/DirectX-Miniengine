@@ -367,4 +367,9 @@
     <ClInclude Include="Scene\ComponentOwnership.h" />
     <None Include="Scene\tests\ComponentOwnershipTests.cpp" />
   </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="Scene\BoundaryBreakPlan.cpp" />
+    <ClInclude Include="Scene\BoundaryBreakPlan.h" />
+    <None Include="Scene\tests\BoundaryBreakTests.cpp" />
+  </ItemGroup>
 </Project>
