@@ -9,6 +9,7 @@
 // D3D와 게시 코드에 의존하지 않는 요청 단위 성분 소유권 계산이다.
 namespace ComponentOwnership
 {
+constexpr uint32_t MinIndependentTriangles = 16;
 struct Cut
 {
     uint32_t P = UINT32_MAX, ParentP = UINT32_MAX; // ParentP는 가장 가까운 후보 P, 없으면 MAX이다.
@@ -26,6 +27,9 @@ struct Input
     std::vector<Cut> Cuts; // dedup과 nested 후보의 합집합이며 P는 유일하다.
     std::vector<uint32_t> DedupP; // 이 순서의 i번째 P에 body i+1을 고정한다.
     std::vector<uint32_t> BodyP; // 비어 있지 않으면 nested 계획 순서의 P마다 독립 body를 배정한다.
+    bool PlanIndependent = false; // 기존 소유권 표는 유지하고 독립 body 계획만 추가한다.
+    std::vector<uint32_t> PatchTriangleCounts; // 성분별 패치 노드 삼각형 수이며 cap은 제외한다.
+    std::vector<uint32_t> OriginalTriangleCounts; // 성분별 원본 잔여 수이며 side 수와 합쳐 크기를 판정한다.
 };
 struct Result
 {
@@ -36,8 +40,17 @@ struct Result
     std::vector<uint32_t> IndepAsA, NotSeparated; // 각각 성분 번호와 최종 소유 성분이 없는 P이다.
     std::vector<uint32_t> RemovedDedupP; // 선택한 body 순서에서 소유 성분이 없는 P이며 nested도 포함한다.
     std::map<uint32_t, uint32_t> NestedToDedup; // nested P -> 가장 가까운 dedup 조상 P
+    std::vector<std::array<uint32_t, 2>> IndependentBodies; // 성분 번호, A/B 뒤의 예정 body 번호
+    std::vector<uint32_t> MergedSmall; // 패치 노드는 있지만 임계 미만이어서 A에 남길 성분
 };
-// 기본 dedup 또는 명시한 nested P 순서로 모든 표를 확정하고 실패하면 사유만 반환한다.
+struct TriangleCounts
+{
+    std::vector<uint32_t> Original, Patch;
+};
+// 살아 있는 원본 잔여와 side 노드를 성분별로 세며 cap은 포함하지 않는다.
+TriangleCounts CountTriangles(const std::vector<uint32_t>& comp, uint32_t componentCount,
+    uint32_t originalCount, uint32_t patchCount, const std::vector<bool>& alive);
+// dedup 또는 nested P 순서의 표와 선택적 독립 계획을 만들고 실패하면 사유만 반환한다.
 Result Build(const Input& input);
 // 그래프의 N+2*patch+side 노드를 패치별 양쪽 몸체 표로 옮기며 크기 오류는 거절한다.
 std::vector<std::array<uint32_t, 2>> ToTriangleSideBody(

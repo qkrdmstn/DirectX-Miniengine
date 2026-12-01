@@ -53,6 +53,7 @@ namespace Viewer
         bool g_MALoopDiagnostics = false;
         bool g_MAComponentOwnership = false;
         bool g_MANested = false;
+        bool g_MAIndependent = false;
         RootSignature BodyClassifyRoots[2];
         ComputePSO BodyCpuPSO(L"Classify patch output bodies"), BodyGpuPSO(L"Classify GPU island bodies");
         RootSignature BodyCompactRoot;
@@ -114,13 +115,14 @@ namespace Viewer
         }
 
         // 추출 로그를 남기며 owner 폴백과 nested 안전 차단 결과는 Quiet에서도 보존한다.
-        void PatchLog(const char* format, ...)
+        bool PatchLog(const char* format, ...)
         {
             // 기본 Quiet 동작은 유지하고 명시한 소유권·중첩 결과만 항상 기록한다.
             if (CutPerf::Quiet() && std::strncmp(format, "MAOWN fallback=", 15) != 0
                 && std::strncmp(format, "MANEST bodies=", 14) != 0
                 && std::strncmp(format, "MANEST fallback reason=", 23) != 0
-                && std::strncmp(format, "MANEST ignored reason=", 22) != 0) return;
+                && std::strncmp(format, "MANEST ignored reason=", 22) != 0
+                && std::strncmp(format, "MAINDEP ignored reason=", 22) != 0) return false;
 
             // 가변 인자를 한 번 포맷하고 동일한 문자열을 두 출력에 쓴다.
             char line[1024];
@@ -133,10 +135,11 @@ namespace Viewer
             char path[MAX_PATH];
             if (!GetTempPathA(MAX_PATH, path)) throw std::runtime_error("No patch log directory");
             strcat_s(path, "SP6-SkeletalPatchChecks.log");
+            bool written = false;
             if (fopen_s(&file, path, "a") == 0)
             {
-                fputs(line, file);
-                fclose(file);
+                const bool appended = fputs(line, file) >= 0;
+                written = fclose(file) == 0 && appended;
             }
 
             // 최종 비교 행만 별도 파일에 모아 두 모드를 나란히 검토한다.
@@ -150,6 +153,9 @@ namespace Viewer
                     fclose(file);
                 }
             }
+
+            // 주 로그 파일의 쓰기와 닫기가 모두 성공했는지 반환한다.
+            return written;
         }
 
         // 두 side 합성 출력으로 다중 몸체와 빈 마지막 몸체의 압축 계약을 검사한다.
@@ -6888,7 +6894,7 @@ namespace Viewer
         }
     }
 
-    // 저장된 입력으로 소유권 표와 선택적 nested body 상태를 준비하고 부분 제거는 Missing으로 반환한다.
+    // 저장된 입력으로 소유권·nested 상태와 선택적 독립 진단 계획을 만들고 부분 제거는 Missing으로 반환한다.
     bool SkeletalPatchCopy::PrepareOwnership(const CutResultEntry& result,
         std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP,
         std::vector<uint32_t>& missingParents)
@@ -6918,6 +6924,9 @@ namespace Viewer
 
             // 원본과 패치 side 노드에 캐시 면적을 모으며 기존 A 선택을 그대로 쓴다.
             input.Area.assign(stored.Graph.CompSize.size(), 0.0);
+            input.PlanIndependent = g_MAIndependent;
+            std::vector<bool> alive;
+            if (input.PlanIndependent) alive.assign(input.Comp.size(), false);
             const uint32_t originalCount = uint32_t(stored.GraphTriangles.size());
             const auto& cache = GetAnchorCache(*m_Job.m_Input->GetSource(), originalCount);
             for (uint32_t t = 0; t < originalCount; ++t)
@@ -6928,7 +6937,19 @@ namespace Viewer
                     const uint32_t node = patch == UINT32_MAX ? t : originalCount + 2 * patch + side;
                     const uint32_t comp = input.Comp.at(node);
                     if (comp != UINT32_MAX) input.Area.at(comp) += cache.Area.at(t);
+                    if (input.PlanIndependent)
+                        alive.at(node) = stored.GraphTriangles[t].Available
+                            && (patch == UINT32_MAX || (stored.GraphTriangles[t].Sides & (1u << side)) != 0);
                 }
+            }
+
+            // 원본 잔여와 패치 side 노드를 별도 집계하며 cap은 그래프 노드에 포함되지 않는다.
+            if (input.PlanIndependent)
+            {
+                const auto counts = ComponentOwnership::CountTriangles(input.Comp, uint32_t(input.Area.size()),
+                    originalCount, uint32_t(m_SkinPatch->IslandSources.size()), alive);
+                input.OriginalTriangleCounts = counts.Original;
+                input.PatchTriangleCounts = counts.Patch;
             }
 
             // dedup 순서는 body 번호이고 nested와 겹치는 P는 한 후보로 합친다.
@@ -6960,6 +6981,24 @@ namespace Viewer
             // 순수 계획은 요청당 한 번 만들고 실패한 계획의 부분 표는 소비하지 않는다.
             const auto plan = ComponentOwnership::Build(input);
             if (!plan.Valid) throw std::runtime_error(plan.Fallback);
+
+            // nested의 조기 반환과 Missing 거절 전에도 진단만 남기고 독립 계획은 소비하지 않는다.
+            if (input.PlanIndependent && g_MALoopDiagnostics && !CutPerf::Quiet()) WritePatchLogSafely([&]()
+            {
+                // 미소유 성분별 패치·원본 수와 패치 없는 잔존 셸 수를 기록한다.
+                std::string components;
+                size_t shellNoPatch = 0;
+                for (uint32_t comp : plan.IndepAsA)
+                {
+                    const uint32_t patchTris = input.PatchTriangleCounts[comp];
+                    if (!patchTris) ++shellNoPatch;
+                    components += (components.empty() ? "" : ",") + std::to_string(comp)
+                        + ":" + std::to_string(patchTris) + ":" + std::to_string(input.OriginalTriangleCounts[comp]);
+                }
+                PatchLog("MAOWN indep=%zu merged=%zu comps=[%s] shellNoPatch=%zu\n",
+                    plan.IndependentBodies.size(), plan.MergedSmall.size(), components.c_str(), shellNoPatch);
+                return std::string();
+            });
 
             // 부분 제거는 표나 break를 바꾸지 않고 기존 Missing 거절·재시도로 넘긴다.
             if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < bodyCount - 1)
@@ -7614,11 +7653,29 @@ namespace Viewer
         g_MALoopDiagnostics = enabled;
     }
 
-    // 성분 추출과 owner가 유효할 때만 nested 옵션을 켜고 무시한 조합은 한 번 알린다.
+    // 성분 추출과 owner가 유효할 때만 nested·독립 계획 옵션을 켜고 무시한 조합은 한 번 알린다.
     void SkeletalPatchCopy::EnableComponentOwnership(bool enabled, bool componentExtract)
     {
         // 실행 시작의 옵션 파싱에서 유효 여부를 고정한다.
         g_MAComponentOwnership = enabled && componentExtract;
+
+        // 기본값 0인 독립 계획은 유효 owner에만 종속되며 무시 사유는 실행당 한 번 남긴다.
+        uint32_t independent = 0;
+        CommandLineArgs::GetInteger(L"ma-indep", independent);
+        g_MAIndependent = independent == 1 && g_MAComponentOwnership;
+        static bool independentIgnoredLogged = false;
+        if (independent == 1 && !g_MAComponentOwnership && !independentIgnoredLogged)
+        {
+            try
+            {
+                // Quiet 예외 경로로 기록하고 파일 쓰기가 성공한 뒤에만 재시도를 막는다.
+                independentIgnoredLogged = PatchLog("MAINDEP ignored reason=comp-owner-off\n");
+            }
+            catch (...)
+            {
+                // 진단 실패는 옵션 설정을 중단하지 않으며 다음 호출에서 재시도한다.
+            }
+        }
 
         // 기본값 0인 중첩 소비는 유효한 성분 소유권 옵션에만 종속된다.
         uint32_t nested = 0;

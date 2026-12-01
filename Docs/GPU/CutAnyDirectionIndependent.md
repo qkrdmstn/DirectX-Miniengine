@@ -1,4 +1,4 @@
-﻿상태: 설계안 — CA-4f 독립 조각·CA-4g P=0 게시 결정(2026-12-01, Codex 리뷰 반영 개정), 구현 전
+﻿상태: 진행 중 — CA-4f1 완료, 다음 CA-4f2
 
 # CA-4f/4g 독립 조각과 P=0 게시 결정
 
@@ -42,3 +42,13 @@
 - `-ma-indep 0`: 회귀 8/8, CutAnywhere on/nested/off가 CA-4e4b(`8334a359`)와 같다.
 - Static 동등성 비교(상위 CA-7a: 같은 평면·요청 pose·연속 절단, 연결 성분 정규화)에서 작은 조각 A 합침 차이를 보고한다.
 - 기본값 전환(`-ma-indep`·`-ma-nested`·owner)은 CA-7b에서 한다.
+
+## CA-4f1 측정
+
+`-ma-indep 1`(+owner·nested) CutAnywhere 21칸 로그의 `MAOWN indep=` 25줄(연속 절단 포함) 측정이다. 결과는 nested와 동일하다(진단만).
+
+- 독립 후보 합계 64개: Xbot 12줄 55개(줄당 2~8), CesiumMan 13줄 9개(04 1, 07 3, 08 3, 09 1, 10 1, 나머지 칸 0). 작은 조각 합침(merged)은 CesiumMan 07·08에서 각 1개, 합계 2개.
+- `shellNoPatch`(패치 노드가 없는 미소유 성분): Xbot은 86~92개로 모든 줄에서 크고, CesiumMan은 0~7개다. 독립 후보는 패치 노드가 있는 성분만이다(예: Xbot 03은 패치 있는 성분 6개 = indep 6, 나머지 약 90개는 패치 0).
+- 가설 확인: Xbot의 잔존 shell은 패치 노드가 없어 mask 대상이 아니므로 독립 후보에서 빠지고 source에 남는다. 가설이 맞다.
+- `-ma-indep 1`만 주고 owner를 끄면 요청마다 `MAINDEP ignored reason=comp-owner-off`가 정확히 한 줄 나온다(21요청 21줄).
+- Xbot 03: indep=6, CesiumMan 03: indep=0, CesiumMan 04: indep=1(성분 1: 패치 276, 원본 2655).

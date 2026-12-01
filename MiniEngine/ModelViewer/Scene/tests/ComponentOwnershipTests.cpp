@@ -43,7 +43,8 @@ static void CheckFailure(const ComponentOwnership::Input& in, const char* reason
     const auto r = ComponentOwnership::Build(in);
     Check(!r.Valid && r.Fallback == reason && r.ComponentBody.empty() && r.NodeBody.empty()
         && r.LoopBody.empty() && r.IndepAsA.empty() && r.NotSeparated.empty()
-        && r.RemovedDedupP.empty() && r.NestedToDedup.empty());
+        && r.RemovedDedupP.empty() && r.NestedToDedup.empty()
+        && r.IndependentBodies.empty() && r.MergedSmall.empty());
 }
 
 // 순수 변환이 원본 오프셋, side 순서와 cap의 빈 칸을 보존하는지 검사한다.
@@ -271,7 +272,103 @@ static void CheckNestedBodies()
     Check(r.Valid && r.RemovedDedupP.empty() && r.ComponentBody[2] == 1 && r.ComponentBody[3] == 1);
 }
 
-// 기본 및 nested 소유권 규칙과 잘못된 입력의 요청 단위 폴백을 검사한다.
+// 독립 진단 계획 유무에 관계없이 기존 소유권 결과의 모든 필드가 같은지 검사한다.
+static void CheckExistingIdentity(const ComponentOwnership::Result& a, const ComponentOwnership::Result& b)
+{
+    // 문자열과 순서가 있는 표를 포함해 기존 출력 전체를 값 단위로 비교한다.
+    Check(a.Valid == b.Valid && a.Fallback == b.Fallback && a.ComponentBody == b.ComponentBody
+        && a.NodeBody == b.NodeBody && a.LoopBody == b.LoopBody && a.IndepAsA == b.IndepAsA
+        && a.NotSeparated == b.NotSeparated && a.RemovedDedupP == b.RemovedDedupP
+        && a.NestedToDedup == b.NestedToDedup);
+}
+
+// 패치 노드 임계와 성분 순서 및 nested body 뒤의 계획 번호를 검사한다.
+static void CheckIndependentPlan()
+{
+    // 성분 3은 15개, 4는 16개, 5는 30개이며 6은 패치 없는 큰 잔존 셸이다.
+    auto in = MakeInput();
+    in.Area = { 10, 2, 1, 1, 1, 1, 1000 };
+    in.Comp.insert(in.Comp.end(), { 6, 5, 4 });
+    in.Cuts.push_back({ 7, 3, { { 10, 1, 0 } } });
+    in.OriginalTriangleCounts = { 0, 0, 0, 0, 0, 0, 1000 };
+    in.PatchTriangleCounts = { 100, 100, 100, 15, 16, 30, 0 };
+    const auto legacy = ComponentOwnership::Build(in);
+    Check(legacy.Valid && legacy.IndependentBodies.empty() && legacy.MergedSmall.empty());
+
+    // 기본 모드에서는 호출자가 준 패치 수가 잘못되어도 기존 결과가 그대로다.
+    in.PatchTriangleCounts.clear();
+    CheckExistingIdentity(legacy, ComponentOwnership::Build(in));
+    in.PlanIndependent = true;
+    CheckFailure(in, "invalid-patch-counts");
+    in.PatchTriangleCounts = { 100, 100, 100, 15, 16, 30, 0 };
+    auto plan = ComponentOwnership::Build(in);
+    CheckExistingIdentity(legacy, plan);
+    Check((plan.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 4, 2 }, { 5, 3 } }));
+    Check(plan.MergedSmall == std::vector<uint32_t>{ 3 });
+    Check(plan.ComponentBody[6] == 0 && plan.ComponentBody[3] == 0);
+
+    // nested P의 명시 순서와 deepest 소유권은 유지하고 독립 번호만 두 B 뒤로 옮긴다.
+    in.BodyP = { 7, 3 };
+    in.PlanIndependent = false;
+    const auto nested = ComponentOwnership::Build(in);
+    in.PlanIndependent = true;
+    plan = ComponentOwnership::Build(in);
+    CheckExistingIdentity(nested, plan);
+    Check(nested.ComponentBody[1] == 1 && nested.ComponentBody[2] == 2);
+    Check((plan.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 4, 3 }, { 5, 4 } }));
+    Check(plan.MergedSmall == std::vector<uint32_t>{ 3 });
+    std::swap(in.Cuts[0], in.Cuts[1]);
+    Check(ComponentOwnership::Build(in).IndependentBodies == plan.IndependentBodies);
+
+    // B가 없는 순수 계획도 A 다음 번호부터 시작하며 패치 없는 성분은 병합 목록에도 없다.
+    in.Cuts.clear();
+    in.DedupP.clear();
+    in.BodyP.clear();
+    in.PatchTriangleCounts = { 100, 0, 0, 15, 16, 30, 0 };
+    plan = ComponentOwnership::Build(in);
+    Check(plan.Valid && plan.MergedSmall == std::vector<uint32_t>{ 3 });
+    Check((plan.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 4, 1 }, { 5, 2 } }));
+}
+
+// 실제 노드 집계로 제거 side·양쪽 side·패치 없는 셸과 15+1 경계를 검사한다.
+static void CheckTriangleCounts()
+{
+    // 원본 15개와 side 하나는 독립이고 32개 원본만 있는 셸은 후보가 아니다.
+    ComponentOwnership::Input in;
+    in.GraphValid = true;
+    in.PlanIndependent = true;
+    in.A = 0;
+    in.RootAnchorComps = { 0 };
+    in.Area = { 1, 1, 1, 1 };
+    in.Comp = { 0 };
+    in.Comp.insert(in.Comp.end(), 15, 1);
+    in.Comp.insert(in.Comp.end(), 32, 2);
+    in.Comp.insert(in.Comp.end(), { 1, 1, 3, 3 });
+    std::vector<bool> alive(in.Comp.size(), true);
+    alive[49] = false;
+    auto counts = ComponentOwnership::CountTriangles(in.Comp, 4, 48, 2, alive);
+    Check(counts.Original == std::vector<uint32_t>({ 1, 15, 32, 0 }));
+    Check(counts.Patch == std::vector<uint32_t>({ 0, 1, 0, 2 }));
+    in.OriginalTriangleCounts = counts.Original;
+    in.PatchTriangleCounts = counts.Patch;
+    auto plan = ComponentOwnership::Build(in);
+    Check(plan.Valid && plan.MergedSmall == std::vector<uint32_t>{ 3 });
+    Check((plan.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 1, 1 } }));
+    Check(plan.ComponentBody[2] == 0 && in.PatchTriangleCounts[2] == 0);
+
+    // 제거 sentinel도 활성 플래그와 무관하게 제외하며 14+1은 작은 조각으로 합친다.
+    in.Comp[49] = UINT32_MAX;
+    alive[49] = true;
+    alive[15] = false;
+    counts = ComponentOwnership::CountTriangles(in.Comp, 4, 48, 2, alive);
+    Check(counts.Patch == in.PatchTriangleCounts && counts.Original[1] == 14);
+    in.OriginalTriangleCounts = counts.Original;
+    plan = ComponentOwnership::Build(in);
+    Check(plan.Valid && plan.IndependentBodies.empty());
+    Check(plan.MergedSmall == std::vector<uint32_t>({ 1, 3 }));
+}
+
+// 기본 및 nested 소유권과 독립 계획 및 잘못된 입력의 요청 단위 폴백을 검사한다.
 int main() try
 {
     // 변환과 저장 입력 및 방어 경계를 먼저 검사한다.
@@ -280,6 +377,8 @@ int main() try
     CheckDefenses();
     CheckRemovedDedupP();
     CheckNestedBodies();
+    CheckIndependentPlan();
+    CheckTriangleCounts();
 
     // 겹친 두 셸은 같은 B이고 비-P loop와 같은 body loop도 양쪽을 남긴다.
     auto in = MakeInput();

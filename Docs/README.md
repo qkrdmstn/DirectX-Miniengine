@@ -42,7 +42,7 @@
 | [CutAnyDirectionEvidence.md](GPU/CutAnyDirectionEvidence.md) | CA-1·CA-2·CA-6a·CA-4a·CA-4b 검증·MACUTG·MAANCH 근거 | 진행 중 — CA-4c1~4c4 통합 검증 완료(2026-12-01); CA-4b: loop 기반·깊은 P 우선·root 성분 B 제외·모델 소유 캐시, 빌드·CPU·회귀·variety·비용 재검증 완료 |
 | [CutAnyDirectionOwnership.md](GPU/CutAnyDirectionOwnership.md) | CA-4c 성분 기반 소유권 결정(`-ma-comp-owner`, 4c1~4c4) | 완료 — CA-4c1~4c4 (34e50775, bf544aae, 4442b20a, 0439b552, 2f793d00), 2026-12-01; 독립 성분 A 임시, nested body는 CutAnyDirectionNested.md |
 | [CutAnyDirectionNested.md](GPU/CutAnyDirectionNested.md) | CA-4d/4e 중첩 P 물리 분리·조각 상태 결정(4d1~4e4b) | 완료 — CA-4d1~4e4b(8334a359): 셀 03 두 모델 4조각 게시, 회귀 8/8 |
-| [CutAnyDirectionIndependent.md](GPU/CutAnyDirectionIndependent.md) | CA-4f/4g 독립 조각·P=0 게시 결정(4f1~4g2, `-ma-indep`) | 설계안 — 구현 전 |
+| [CutAnyDirectionIndependent.md](GPU/CutAnyDirectionIndependent.md) | CA-4f/4g 독립 조각·P=0 게시 결정(4f1~4g2, `-ma-indep`) | 진행 중 — CA-4f1 완료, 다음 CA-4f2 |
 | [GpuIslandPipeline.md](GPU/GpuIslandPipeline.md) | 섬 판정 GPU 이관·CPU oracle·verify 비교, G0~G5 | G2~G4 최종 검증(base `2c89992d`, 2026-11-26): Debug 빌드·LatticeTopologyTests 2011 PASS, 척추 off/on 동등·classify PASS; Xbot 다중 P 기존 충돌, Debug off/on 정렬 assertion으로 전체 완료 미충족; G0 성능 비교 기록, 기본 GPU 0·매 요청 CPU oracle 유지(절감 없음)·G5 보류 |
 | [PatchSkinning.md](GPU/PatchSkinning.md) | 스켈레탈 패치 조각 스키닝: joint 고정·끝점 스키닝·A 남은 길이 재분배 | 완료 — PS-0~PS-6·비용 측정, SP7e2 PASS, Debug/Release 회귀 PASS(2026-11-13); WO-2 A 가중치 상시 재분배(미커밋) |
 | [PatchRecutSkinning.md](GPU/PatchRecutSkinning.md) | 스키닝 패치 재절단: node 쪽 결과가 부모 팔레트를 승계해 스키닝 유지, 새 절단면은 node 강체 | 완료 — RS-1~RS-5(2026-11-23): node 쪽 skin 승계, 경계 0 local, 연속 재절단 PASS, Release 회귀 6종 옵션 1·0 PASS. AR4 장면 육안 차이는 작음(옵션 0 11.2 mm 어긋남은 로그로 확인) |

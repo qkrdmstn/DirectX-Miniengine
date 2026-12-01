@@ -14,7 +14,29 @@ static Result Fail(const char* reason)
     return r;
 }
 
-// 계층과 loop 입력을 검증하고 가장 깊은 후보를 기본 dedup 또는 명시한 P별 body에 배정한다.
+// 노드 배치와 활성 플래그를 검사하고 원본 잔여와 side 노드를 각각 센다.
+TriangleCounts CountTriangles(const std::vector<uint32_t>& comp, uint32_t componentCount,
+    uint32_t originalCount, uint32_t patchCount, const std::vector<bool>& alive)
+{
+    // 원본 뒤에 패치당 두 side가 오는 배치와 활성 표 길이를 검증한다.
+    if (originalCount > comp.size() || (comp.size() - originalCount) / 2 != patchCount
+        || (comp.size() - originalCount) % 2 != 0 || alive.size() != comp.size())
+        throw std::invalid_argument("ownership count nodes");
+
+    // 같은 성분에 속한 양쪽 side도 별도 삼각형으로 세고 제거 노드는 건너뛴다.
+    TriangleCounts counts;
+    counts.Original.assign(componentCount, 0);
+    counts.Patch.assign(componentCount, 0);
+    for (size_t node = 0; node < comp.size(); ++node)
+    {
+        if (!alive[node] || comp[node] == UINT32_MAX) continue;
+        auto& values = node < originalCount ? counts.Original : counts.Patch;
+        ++values.at(comp[node]);
+    }
+    return counts;
+}
+
+// 계층과 loop 입력을 검증해 P별 소유권 표를 만들고 선택적으로 독립 body 계획을 덧붙인다.
 Result Build(const Input& in)
 {
     // 그래프 실패와 모호함은 소유권 계산 전에 요청 전체를 폴백한다.
@@ -22,6 +44,8 @@ Result Build(const Input& in)
     if (!in.AmbiguousLoops.empty()) return Fail("ambiguous-loops");
     if (!in.UnresolvedLoops.empty()) return Fail("unresolved-loops");
     const size_t count = in.Area.size();
+    if (in.PlanIndependent && (in.PatchTriangleCounts.size() != count
+        || in.OriginalTriangleCounts.size() != count)) return Fail("invalid-patch-counts");
     if (in.A >= count || !in.RootAnchorComps.count(in.A)) return Fail("invalid-anchor");
     for (double area : in.Area)
         if (!std::isfinite(area) || area < 0) return Fail("invalid-area");
@@ -122,6 +146,16 @@ Result Build(const Input& in)
     for (uint32_t body : r.ComponentBody) bodyOwned[body] = true;
     for (size_t i = 0; i < bodyP.size(); ++i)
         if (!bodyOwned[i + 1]) r.RemovedDedupP.push_back(bodyP[i]);
+
+    // 기존 표는 그대로 두고 성분 번호 순서로 A/B 슬롯 뒤의 독립 body만 계획한다.
+    if (in.PlanIndependent)
+        for (uint32_t comp : r.IndepAsA)
+        {
+            if (!in.PatchTriangleCounts[comp]) continue;
+            const uint64_t triangles = uint64_t(in.OriginalTriangleCounts[comp]) + in.PatchTriangleCounts[comp];
+            if (triangles < MinIndependentTriangles) r.MergedSmall.push_back(comp);
+            else r.IndependentBodies.push_back({ comp, uint32_t(bodyP.size() + 1 + r.IndependentBodies.size()) });
+        }
 
     // 모든 정상 loop의 양쪽과 그래프 노드 순서의 triangle-side 몸체를 보존한다.
     for (const auto& loop : in.LoopComp)
