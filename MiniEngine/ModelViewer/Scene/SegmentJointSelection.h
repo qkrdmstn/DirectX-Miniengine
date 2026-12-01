@@ -221,9 +221,9 @@ namespace Viewer
         std::vector<std::vector<uint8_t>> FrozenPalettes;
     };
 
-    // 서로 독립인 P 집합에서 몸체 그룹과 부착 노드 및 고정 팔레트를 만든다.
+    // P 집합에서 몸체 그룹과 부착 노드 및 고정 팔레트를 만들며 중첩은 명시적으로 허용한다.
     inline CutBodyGroups BuildCutBodyGroups(const std::vector<uint32_t>& parents,
-        const std::vector<uint32_t>& joints, const std::vector<uint32_t>& roots)
+        const std::vector<uint32_t>& joints, const std::vector<uint32_t>& roots, bool allowNested = false)
     {
         // 각 P의 입력 순서를 몸체 번호로 보존하고 중복 루트를 거절한다.
         CutBodyGroups result;
@@ -237,7 +237,7 @@ namespace Viewer
             rootGroups[roots[i]] = uint32_t(i + 1);
         }
 
-        // 전체 계층에서 노드 소속을 구하고 순환과 중첩 P를 거절한다.
+        // 가장 가까운 P를 보존하고 전체 사슬의 순환·범위 및 기본 모드의 중첩을 검사한다.
         result.NodeGroups.resize(parents.size(), 0);
         for (uint32_t node = 0; node < parents.size(); ++node)
         {
@@ -248,9 +248,10 @@ namespace Viewer
                     return {};
                 if (rootGroups[ancestor])
                 {
-                    if (result.NodeGroups[node])
+                    if (result.NodeGroups[node] && !allowNested)
                         return {};
-                    result.NodeGroups[node] = rootGroups[ancestor];
+                    if (!result.NodeGroups[node])
+                        result.NodeGroups[node] = rootGroups[ancestor];
                 }
             }
         }

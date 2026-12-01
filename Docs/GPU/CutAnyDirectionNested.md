@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4d1 완료(ad41181c), CA-4d2 완료, 다음 CA-4e1
+﻿상태: 진행 중 — CA-4d1 완료(ad41181c), CA-4d2 완료(f2af5cdb), CA-4e1 완료(CPU Debug/Release 294/294 PASS), 다음 CA-4e2
 
 # CA-4d/4e 중첩 P 분리 결정
 

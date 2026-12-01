@@ -333,7 +333,71 @@ static void CheckLegacyMAComparison()
         "single crossing legacy and MASEL forced selection agree on P and side");
 }
 
-// 형제 그룹의 고정 팔레트와 LCA 부착 및 단일 본의 기존 규칙 동등성을 검증한다.
+// 중첩 깊이와 입력 순서에 관계없이 가장 가까운 P 및 독립 팔레트를 검증한다.
+static void CheckNestedCutBodyGroups()
+{
+    // 척추와 양팔은 각자 자기 본만 live로 두고 독립 성분은 A에 남긴다.
+    const std::vector<uint32_t> parents = {UINT32_MAX, 0, 1, 1, 2, 3, 1, UINT32_MAX, 7};
+    const std::vector<uint32_t> joints = {5, 1, 4, 0, 2, 3, 6, 4, 8};
+    const auto arms = Viewer::BuildCutBodyGroups(parents, joints, {1, 2, 3}, true);
+    Check(arms.NodeGroups == std::vector<uint32_t>({0, 1, 2, 3, 2, 3, 1, 0, 0}),
+        "nested spine and arms nearest root groups");
+    Check(arms.AttachNodes == std::vector<uint32_t>({0, 1, 2, 3}), "nested attachments preserve P order");
+    Check(arms.FrozenPalettes == std::vector<std::vector<uint8_t>>({
+        {1, 1, 1, 0, 1, 1, 1, 1, 0}, {1, 0, 1, 1, 1, 1, 0, 1, 1},
+        {1, 1, 0, 1, 0, 1, 1, 0, 1}, {0, 1, 1, 1, 1, 0, 1, 1, 1}}),
+        "spine freezes both arms and each arm has an independent live palette");
+
+    // 전체 순열에서 몸체 번호를 P로 정규화하면 소속·부착·고정 바이트가 같아야 한다.
+    const std::vector<std::vector<uint32_t>> orders = {
+        {1, 2, 3}, {1, 3, 2}, {2, 1, 3}, {2, 3, 1}, {3, 1, 2}, {3, 2, 1}};
+    for (const auto& roots : orders)
+    {
+        const auto reordered = Viewer::BuildCutBodyGroups(parents, joints, roots, true);
+        Check(reordered.NodeGroups.size() == parents.size() && reordered.AttachNodes.size() == 4
+            && reordered.FrozenPalettes.size() == 4, "nested permutation dimensions");
+        Check(reordered.AttachNodes[0] == arms.AttachNodes[0]
+            && reordered.FrozenPalettes[0] == arms.FrozenPalettes[0], "nested permutation A unchanged");
+        for (size_t body = 1; body < reordered.AttachNodes.size(); ++body)
+        {
+            const uint32_t root = roots[body - 1];
+            Check(reordered.AttachNodes[body] == root
+                && reordered.FrozenPalettes[body] == arms.FrozenPalettes[root],
+                "nested permutation B attachment and palette follow P");
+        }
+        for (size_t node = 0; node < parents.size(); ++node)
+        {
+            const uint32_t group = reordered.NodeGroups[node];
+            Check((group == 0 ? 0 : roots[group - 1]) == arms.NodeGroups[node],
+                "nested permutation ownership follows nearest P");
+        }
+    }
+
+    // 노드 번호가 깊이 순서가 아닌 세 선택 루트 사슬도 가장 가까운 P에 배정한다.
+    const auto chain = Viewer::BuildCutBodyGroups({3, 4, UINT32_MAX, 2, 0, 4},
+        {5, 2, 0, 3, 4, 1, 5}, {4, 3, 0}, true);
+    Check(chain.NodeGroups == std::vector<uint32_t>({3, 1, 0, 2, 1, 1}), "depth three nearest P");
+    Check(chain.AttachNodes == std::vector<uint32_t>({2, 4, 3, 0}), "depth three parent LCA");
+    Check(chain.FrozenPalettes == std::vector<std::vector<uint8_t>>({
+        {1, 0, 1, 1, 1, 1, 1}, {0, 1, 1, 1, 0, 0, 0},
+        {1, 1, 1, 0, 1, 1, 1}, {1, 1, 0, 1, 1, 1, 1}}), "depth three exclusive live palettes");
+
+    // opt-in도 중복·순환·범위 오류를 허용하지 않으며 선택 P 위쪽까지 검증한다.
+    Check(Viewer::BuildCutBodyGroups(parents, joints, {1, 1}, true).NodeGroups.empty(),
+        "nested option duplicate rejected");
+    Check(Viewer::BuildCutBodyGroups({1, 0}, {}, {1, 0}, true).NodeGroups.empty(),
+        "nested option cycle above selected roots rejected");
+    Check(Viewer::BuildCutBodyGroups({UINT32_MAX, 2, 1}, {}, {0}, true).NodeGroups.empty(),
+        "nested option unrelated cycle rejected");
+    Check(Viewer::BuildCutBodyGroups(parents, joints, {9}, true).NodeGroups.empty(),
+        "nested option bad root rejected");
+    Check(Viewer::BuildCutBodyGroups({UINT32_MAX, 9}, {}, {1}, true).NodeGroups.empty(),
+        "nested option bad parent above P rejected");
+    Check(Viewer::BuildCutBodyGroups(parents, {9}, {1, 2}, true).NodeGroups.empty(),
+        "nested option bad palette rejected");
+}
+
+// 형제·단일 입력의 기존 전체 출력과 기본 중첩 거절 및 opt-in 분할을 검증한다.
 static void CheckCutBodyGroups()
 {
     // 중복과 순서가 섞인 팔레트도 노드 그룹을 정확히 참조한다.
@@ -349,6 +413,9 @@ static void CheckCutBodyGroups()
 
     // n=1은 기존 자손 판정과 A 부모 및 B 루트 부착을 그대로 보존한다.
     const auto single = Viewer::BuildCutBodyGroups(parents, joints, {1});
+    Check(single.NodeGroups == std::vector<uint32_t>({0, 1, 0, 1, 0, 0}), "n=1 legacy groups");
+    Check(single.FrozenPalettes == std::vector<std::vector<uint8_t>>({
+        {0, 0, 1, 0, 1, 1, 0}, {1, 1, 0, 1, 0, 0, 1}}), "n=1 legacy Frozen bytes");
     Check(single.AttachNodes == std::vector<uint32_t>({0, 1}), "n=1 attachments");
     for (size_t k = 0; k < joints.size(); ++k)
     {
@@ -359,13 +426,32 @@ static void CheckCutBodyGroups()
         Check((single.FrozenPalettes[1][k] != 0) == !descendant, "n=1 Frozen B equivalent");
     }
 
+    // opt-in의 단일·형제 입력도 위의 기존 기대값과 모든 출력 바이트가 같아야 한다.
+    const auto singleOptIn = Viewer::BuildCutBodyGroups(parents, joints, {1}, true);
+    const auto siblingsOptIn = Viewer::BuildCutBodyGroups(parents, joints, {1, 2}, true);
+    Check(singleOptIn.NodeGroups == single.NodeGroups && singleOptIn.AttachNodes == single.AttachNodes
+        && singleOptIn.FrozenPalettes == single.FrozenPalettes, "single opt-in preserves all legacy bytes");
+    Check(siblingsOptIn.NodeGroups == siblings.NodeGroups && siblingsOptIn.AttachNodes == siblings.AttachNodes
+        && siblingsOptIn.FrozenPalettes == siblings.FrozenPalettes, "siblings opt-in preserves all legacy bytes");
+
     // 부모가 서로 다른 분기도 조상 번호 순서와 무관하게 최소 공통 조상을 찾는다.
     const auto cousins = Viewer::BuildCutBodyGroups({2, 2, UINT32_MAX, 0, 1}, {}, {3, 4});
     Check(cousins.AttachNodes == std::vector<uint32_t>({2, 3, 4}), "parent LCA across branches");
     Check(Viewer::BuildCutBodyGroups(parents, joints, {1, 3}).NodeGroups.empty(), "nested roots rejected");
+    Check(Viewer::BuildCutBodyGroups(parents, joints, {1, 3}, false).NodeGroups.empty(),
+        "explicit nested flag off rejected");
+    const auto nested = Viewer::BuildCutBodyGroups(parents, joints, {1, 3}, true);
+    Check(nested.NodeGroups == std::vector<uint32_t>({0, 1, 0, 2, 0, 0})
+        && nested.AttachNodes == std::vector<uint32_t>({0, 1, 3})
+        && nested.FrozenPalettes == std::vector<std::vector<uint8_t>>({
+            {0, 0, 1, 0, 1, 1, 0}, {1, 1, 1, 1, 0, 1, 1}, {1, 1, 0, 1, 1, 0, 1}}),
+        "nested flag on partitions descendant P and freezes other groups");
     Check(Viewer::BuildCutBodyGroups(parents, joints, {1, 1}).NodeGroups.empty(), "duplicate roots rejected");
     Check(Viewer::BuildCutBodyGroups({1, 0}, {}, {1}).NodeGroups.empty(), "cycle rejected");
     Check(Viewer::BuildCutBodyGroups(parents, {6}, {1}).NodeGroups.empty(), "bad palette rejected");
+
+    // 깊이와 순열 및 팔별 독립 팔레트의 추가 계약도 함께 실행한다.
+    CheckNestedCutBodyGroups();
 }
 
 // D1의 유한 선택과 문서 사례 5~9를 물리 및 GPU 없이 검증한다.
