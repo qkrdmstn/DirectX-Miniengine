@@ -1,4 +1,4 @@
-상태: 진행 중 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2c 구현, 다음 GO-3)
+상태: 진행 중 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2c `a581ed19`, GO-3 구현, 다음 GO-4)
 
 # 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
 
@@ -123,3 +123,9 @@ m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생�
 - `-island-gpu-k`: 반복 횟수 `m_IslandK`를 줄이면 verify 상태 `status[0]!=0`이 되고 `BuildIslandsFromGpu`가 사유 `not-converged`로 집계·CPU fallback한다(코드 확인만, 수정 없음).
 - 검증은 호출자 빌드·실행으로 한다.
 - 확인(Claude): Release 빌드 성공. Xbot 허벅지 gpu-only는 `totals adopt=1 fallback=0`, `-island-gpu-k 1`은 `fallback reason=not-converged`·`reason not-converged=1`로 CPU fallback 후 published, 두 실행 모두 body 수 0/19/52·exit 0. 독립 리뷰(Sonnet): P2 Printf 256바이트 초과 위험 → 사유별 한 줄 출력으로 수정.
+
+## GO-3 결과
+- `SkeletalPatchJob::Submit`의 GPU 섬 패스(`m_IslandGpu`)에서 `IslandDistanceCS` 설정 직전부터 `m_StatusReadback` 복사 직후까지를 `CutPerf::Gpu "Island-gpu"` 한 쌍으로 잰다. `-whole` 접미사가 없어 러너의 `gpu_sum_ms`(이름이 `-whole`인 항목만 합산)에 더해지지 않으며, `Extract-whole` 안에 중첩된다. 섬 패스가 꺼진 요청은 타이머를 만들지 않는다.
+- 러너: 요청별 지표에 `gpu_us_Island-gpu`(마이크로초)를 맨 뒤에 추가했다. 값이 없으면 행이 없다. CPU 쪽 `DiagnoseIslands`는 기존 `cpu_ms_sum_DiagnoseIslands`로 이미 CSV·요약에 나온다.
+- 검증은 호출자 빌드·실행으로 한다.
+- 확인(Claude): Release 빌드 성공. 러너 `-G0 -N 1 -ExtraArgs "-island-gpu-only 1"`에서 `gpu_us_Island-gpu` 기록(Xbot 1차 1902.6/2차 1856.1 us, CesiumMan 위팔 439.3 us, Xbot 다중 허벅지 1908.6 us). CesiumMan-Spine은 off·gpu-only 모두 uncapped=17로 거절(기존 동작, 회귀 아님)이라 러너가 incomplete로 끝났다. 코드 10줄이라 리뷰는 Claude가 diff로 직접 확인.

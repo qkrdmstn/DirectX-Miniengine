@@ -8961,6 +8961,9 @@ namespace Viewer
             compute.TransitionResource(m_Output->LocalBounds, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             compute.TransitionResource(m_CornerDistance, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             compute.TransitionResource(m_CornerCell, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+            // 섬 단계 GPU 시간을 잰다. "-whole" 접미사가 없어 gpu_sum_ms에는 더해지지 않는다.
+            CutPerf::Gpu cutPerfIsland(compute, "Island-gpu");
             compute.SetRootSignature(DistanceRoot);
             compute.SetPipelineState(DistancePSO);
             compute.SetBufferSRV(1, m_Output->TriangleSources);
@@ -9066,6 +9069,9 @@ namespace Viewer
             }
             graphics.CopyBuffer(m_VoteReadback, m_IslandVote);
             graphics.CopyBuffer(m_StatusReadback, m_IslandStatus);
+
+            // 투표 결과와 상태 복사까지 포함해 섬 단계 타이머를 닫는다.
+            cutPerfIsland.End();
             if (m_IslandCompare)
                 graphics.CopyBuffer(m_ParentReadback, m_IslandParent);
         }
