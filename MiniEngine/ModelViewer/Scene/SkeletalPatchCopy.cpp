@@ -6821,7 +6821,7 @@ namespace Viewer
         return false;
     }
 
-    // 소유권 표 또는 기존 loop 경로를 선택하고 열린 경계는 게시 전에 거절한다.
+    // 소유권 준비 전 주입 검증 상태를 보존하고 열린 경계는 게시 전에 거절한다.
     bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
         // 새 C로 삭제한 이전 복사본의 늦은 결과도 격리한다.
@@ -7011,6 +7011,13 @@ namespace Viewer
             }
         }
 
+        // 유효 owner 요청의 Missing 주입 검증 상태는 소유권 준비가 변경하기 전에 보존한다.
+        std::vector<uint32_t> injectionParents;
+        const bool snapshotOwnershipMissing = ownership && m_SkinPatch
+            && GetMissingInjectionParents(*m_SkinPatch, m_ForcedSingle, m_Retry.Attempt, injectionParents);
+        auto ownershipOriginal = snapshotOwnershipMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
+        auto ownershipDetach = snapshotOwnershipMissing ? ReadDetachCheckBytes(scene, m_CopyOwner) : std::vector<uint8_t>{};
+
         // owner 옵션에서만 계획을 만들고 부분 제거의 Missing 부모를 별도로 보관한다.
         std::vector<std::array<uint32_t, 2>> ownershipCaps;
         bool noSeparatedP = false;
@@ -7086,8 +7093,10 @@ namespace Viewer
                     CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
                     const bool checkMissing = missing && (m_BodySides.size() > 2 || m_ForcedSingle);
                     const auto preparedOwner = m_CopyOwner;
-                    const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
-                    const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
+                    const auto original = snapshotOwnershipMissing ? std::move(ownershipOriginal)
+                        : checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
+                    const auto detach = snapshotOwnershipMissing ? std::move(ownershipDetach)
+                        : checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
 
                     // 소유권 부분 제거와 주입이 없을 때만 기존 loop 재라벨링을 수행한다.
                     if (ownershipMissingParents.empty() && !injectOwnershipMissing)

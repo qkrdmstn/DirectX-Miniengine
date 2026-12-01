@@ -200,7 +200,25 @@ function Read-CutLog([string]$Path) {
     return $res
 }
 
-# 사례의 종료 코드와 로그로 판정하고 CesiumMan 주입 2는 attempt 1 uncapped 거절을 기대한다.
+# 문자열이나 토큰 배열을 나누고 엔진의 옵션/값 순회 규칙으로 지정 옵션의 마지막 값을 구한다.
+function Get-LastOptionValue([string[]]$Arguments, [string]$Option) {
+    # 공백으로 토큰을 나누고 빈 입력은 빈 토큰 목록으로 처리한다.
+    $tokens = @(($Arguments -join ' ') -split '\s+' | Where-Object { $_ })
+    $lastValue = $null
+
+    # GatherArgs처럼 '-'로 시작하는 토큰은 다음 토큰을 값으로 소비하며 뒤의 값으로 덮어쓴다.
+    for ($i = 0; $i -lt $tokens.Count; $i++) {
+        if ($tokens[$i].StartsWith('-') -and $i + 1 -lt $tokens.Count) {
+            if ($tokens[$i] -ceq $Option) { $lastValue = $tokens[$i + 1] }
+            $i++
+        }
+    }
+
+    # 옵션이 없으면 null을 반환하여 활성 값과 구분한다.
+    return $lastValue
+}
+
+# 사례의 종료 코드와 로그로 판정하고 CesiumMan 주입 2는 유효 owner 옵션에 따라 기대값을 고른다.
 function Get-CaseClass([hashtable]$Case, [hashtable]$Run, [hashtable]$Log) {
     # 비정상 종료와 시간 초과는 최우선으로 CRASH이다.
     $expected = $Case.planes.Count
@@ -223,8 +241,10 @@ function Get-CaseClass([hashtable]$Case, [hashtable]$Run, [hashtable]$Log) {
     $final = @($Log.stats.Values)[-1]
     if ($Case.inject -eq 1 -and -not ($final.attempt -eq '1' -and $final.outcome -eq 'rejected' -and $final.reason -match 'Missing')) { return 'FAIL' }
     if ($Case.inject -eq 2) {
-        # CesiumMan 10은 재시도 열린 경계 거절이며 Xbot의 기존 게시 기대값은 유지한다.
-        if ($Case.model -eq 'CesiumMan') {
+        # owner와 extract가 모두 켜진 CesiumMan 10은 Xbot과 같은 재시도 게시를 기대한다.
+        $ownerEffective = (Get-LastOptionValue $ExtraArgs '-ma-comp-owner') -eq '1' -and
+            (Get-LastOptionValue $ExtraArgs '-ma-comp-extract') -eq '1'
+        if ($Case.model -eq 'CesiumMan' -and -not $ownerEffective) {
             if (-not ($final.attempt -eq '1' -and $final.outcome -eq 'rejected' -and $final.reason -match '^uncapped [1-9][0-9]*$')) { return 'FAIL' }
         } elseif (-not ($final.attempt -eq '1' -and $final.outcome -eq 'published')) { return 'FAIL' }
     }
