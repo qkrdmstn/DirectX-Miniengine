@@ -209,7 +209,69 @@ static void CheckRemovedDedupP()
     Check(r.ComponentBody == std::vector<uint32_t>({ 0, 0, 0, 0 }));
 }
 
-// 요구된 소유권 규칙과 잘못된 입력의 요청 단위 폴백을 검사한다.
+// 척추와 양팔을 개별 body로 배정하고 기본 병합·깊이·A 보호·부분 제거를 검사한다.
+static void CheckNestedBodies()
+{
+    // P5 척추와 P13·P37 양팔은 각각 성분을 갖고 성분 4는 독립으로 남는다.
+    ComponentOwnership::Input in;
+    in.GraphValid = true;
+    in.A = 0;
+    in.RootAnchorComps = { 0, 1, 4 };
+    in.Area = { 10, 4, 2, 2, 1 };
+    in.Comp = { 0, 1, 2, 3, 4, 2, 0, 3, 1 };
+    in.LoopComp = { { 10, { 1, 0 } }, { 11, { 2, 1 } }, { 12, { 3, 1 } } };
+    in.Cuts = { { 5, UINT32_MAX, { { 10, 1, 0 }, { 11, 2, 1 }, { 12, 3, 1 } } },
+        { 13, 5, { { 11, 2, 1 } } }, { 37, 5, { { 12, 3, 1 } } } };
+    in.DedupP = { 5 };
+    const auto dedup = ComponentOwnership::Build(in);
+    Check(dedup.Valid && dedup.ComponentBody == std::vector<uint32_t>({ 0, 1, 1, 1, 0 }));
+    Check(dedup.NestedToDedup.at(13) == 5 && dedup.NestedToDedup.at(37) == 5);
+
+    // 명시 순서는 후보 번호·입력 순서와 무관하며 deepest-P가 척추 주장을 덮어쓴다.
+    in.BodyP = { 5, 37, 13 };
+    auto r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody == std::vector<uint32_t>({ 0, 1, 3, 2, 0 }));
+    Check(r.NestedToDedup.empty() && r.RemovedDedupP.empty() && r.NotSeparated.empty());
+    Check(r.IndepAsA == std::vector<uint32_t>{ 4 });
+    const auto triangles = ComponentOwnership::ToTriangleSideBody(r.NodeBody, 5, 2);
+    Check((triangles == std::vector<std::array<uint32_t, 2>>{ { 3, 0 }, { 2, 1 } }));
+    const auto loops = ComponentOwnership::ToLoopSideBody(r.LoopBody);
+    Check((loops[11] == std::array<uint32_t, 2>{ 3, 1 }));
+    Check((loops[12] == std::array<uint32_t, 2>{ 2, 1 }));
+    std::swap(in.Cuts[0], in.Cuts[2]);
+    Check(ComponentOwnership::Build(in).ComponentBody == r.ComponentBody);
+
+    // 가장 깊은 팔 P가 A를 주장해도 A는 body 0으로 보호된다.
+    in.Cuts[0].Loops.push_back({ 10, 0, 1 });
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[0] == 0 && r.RemovedDedupP.empty());
+
+    // 팔 P가 성분을 잃으면 빈 nested 슬롯만 Missing 재시도의 제거 목록에 남는다.
+    in.Cuts[0].Loops.clear();
+    in.Cuts[2].Loops.pop_back();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.RemovedDedupP == std::vector<uint32_t>{ 37 });
+    Check(r.ComponentBody == std::vector<uint32_t>({ 0, 1, 3, 0, 0 }));
+    Check(r.NotSeparated == std::vector<uint32_t>{ 37 });
+
+    // 척추 직접 성분만 사라져도 팔 소유권으로 병합하지 않고 척추 P를 제거한다.
+    in.Cuts[0].Loops = { { 12, 3, 1 } };
+    in.Cuts[2].Loops.clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.RemovedDedupP == std::vector<uint32_t>{ 5 });
+    Check(r.ComponentBody == std::vector<uint32_t>({ 0, 0, 3, 2, 0 }));
+
+    // 누락·중복 body 입력은 부분 표 없이 거절하고 기본 모드 복귀는 기존 병합을 유지한다.
+    in.BodyP = { 5, 13 };
+    CheckFailure(in, "invalid-body-p");
+    in.BodyP = { 5, 13, 13 };
+    CheckFailure(in, "invalid-dedup");
+    in.BodyP.clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.RemovedDedupP.empty() && r.ComponentBody[2] == 1 && r.ComponentBody[3] == 1);
+}
+
+// 기본 및 nested 소유권 규칙과 잘못된 입력의 요청 단위 폴백을 검사한다.
 int main() try
 {
     // 변환과 저장 입력 및 방어 경계를 먼저 검사한다.
@@ -217,6 +279,7 @@ int main() try
     CheckStoredInput();
     CheckDefenses();
     CheckRemovedDedupP();
+    CheckNestedBodies();
 
     // 겹친 두 셸은 같은 B이고 비-P loop와 같은 body loop도 양쪽을 남긴다.
     auto in = MakeInput();

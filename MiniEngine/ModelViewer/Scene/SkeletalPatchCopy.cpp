@@ -52,6 +52,7 @@ namespace Viewer
     {
         bool g_MALoopDiagnostics = false;
         bool g_MAComponentOwnership = false;
+        bool g_MANested = false;
         RootSignature BodyClassifyRoots[2];
         ComputePSO BodyCpuPSO(L"Classify patch output bodies"), BodyGpuPSO(L"Classify GPU island bodies");
         RootSignature BodyCompactRoot;
@@ -112,11 +113,14 @@ namespace Viewer
                 * pose.GetNodeTransforms()[component.GetGeometry()->GetMesh(section).meshCBV];
         }
 
-        // 추출 로그를 파일과 debugger에 남기며 owner 폴백은 Quiet에서도 보존한다.
+        // 추출 로그를 남기며 owner 폴백과 nested 안전 차단 결과는 Quiet에서도 보존한다.
         void PatchLog(const char* format, ...)
         {
-            // 기존 Quiet 동작은 유지하고 요청 소유권 폴백만 항상 기록한다.
-            if (CutPerf::Quiet() && std::strncmp(format, "MAOWN fallback=", 15) != 0) return;
+            // 기본 Quiet 동작은 유지하고 명시한 소유권·중첩 결과만 항상 기록한다.
+            if (CutPerf::Quiet() && std::strncmp(format, "MAOWN fallback=", 15) != 0
+                && std::strncmp(format, "MANEST bodies=", 14) != 0
+                && std::strncmp(format, "MANEST fallback reason=", 23) != 0
+                && std::strncmp(format, "MANEST ignored reason=", 22) != 0) return;
 
             // 가변 인자를 한 번 포맷하고 동일한 문자열을 두 출력에 쓴다.
             char line[1024];
@@ -6831,7 +6835,7 @@ namespace Viewer
         }
     }
 
-    // 저장된 입력을 계산해 소유권 표를 준비하고 부분 제거는 Missing 부모로 반환한다.
+    // 저장된 입력으로 소유권 표와 선택적 nested body 상태를 준비하고 부분 제거는 Missing으로 반환한다.
     bool SkeletalPatchCopy::PrepareOwnership(const CutResultEntry& result,
         std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP,
         std::vector<uint32_t>& missingParents)
@@ -6847,7 +6851,10 @@ namespace Viewer
             const auto& stored = *m_Ownership;
             if (!m_SkinPatch || stored.DedupCuts.size() + 1 != m_BodySides.size())
                 throw std::runtime_error("body-count-mismatch");
+            const bool nested = g_MANested && m_NestedPlan && m_NestedPlan->Bodies.NestedBodies;
+            const size_t bodyCount = nested ? m_NestedPlan->Bodies.Roots.size() + 1 : m_BodySides.size();
             ComponentOwnership::Input input;
+            if (nested) input.BodyP = m_NestedPlan->Bodies.Roots;
             input.GraphValid = stored.Valid;
             input.Comp = stored.Graph.Comp;
             input.LoopComp = stored.Graph.LoopComp;
@@ -6902,12 +6909,12 @@ namespace Viewer
             if (!plan.Valid) throw std::runtime_error(plan.Fallback);
 
             // 부분 제거는 표나 break를 바꾸지 않고 기존 Missing 거절·재시도로 넘긴다.
-            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < input.DedupP.size())
+            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < bodyCount - 1)
             {
                 missingParents = plan.RemovedDedupP;
                 try
                 {
-                    // 제거된 dedup P는 diag와 Quiet에 관계없이 Missing 부모로 기록한다.
+                    // 제거된 nested 또는 dedup P는 진단 옵션과 무관하게 Missing 부모로 기록한다.
                     std::string missing;
                     for (uint32_t p : missingParents)
                         missing += (missing.empty() ? "P" : ",P") + std::to_string(p);
@@ -6927,7 +6934,7 @@ namespace Viewer
                 throw std::runtime_error("triangle-count-mismatch");
             for (const auto& pair : triangles)
                 for (uint32_t body : pair)
-                    if (body != UINT32_MAX && body >= m_BodySides.size())
+                    if (body != UINT32_MAX && body >= bodyCount)
                         throw std::runtime_error("triangle-body-missing");
 
             // 모든 정상 leader의 양쪽을 확인하며 비-P loop도 drop 없이 보존한다.
@@ -6938,8 +6945,32 @@ namespace Viewer
             }
             for (const auto& loop : plan.LoopBody)
                 for (uint32_t body : loop.second)
-                    if (body >= m_BodySides.size()) throw std::runtime_error("loop-body-missing");
+                    if (body >= bodyCount) throw std::runtime_error("loop-body-missing");
             auto loops = ComponentOwnership::ToLoopSideBody(plan.LoopBody);
+
+            // 중첩 표가 완성된 요청만 같은 요청 pose의 body 상태로 원자적으로 전환한다.
+            if (nested)
+            {
+                auto& state = *m_NestedPlan;
+                if (state.Bodies.ChildSides.size() != bodyCount || state.Attachments.size() != bodyCount
+                    || state.PieceIds.size() != bodyCount || state.SkinSnapshots.size() != bodyCount
+                    || state.SkinPaletteErrors.size() != bodyCount || state.RemainLengthTables.size() != bodyCount)
+                    throw std::runtime_error("nested-state-count-mismatch");
+
+                // 할당이 필요한 복사를 끝낸 뒤 예외 없는 교환으로 표와 body 상태를 함께 확정한다.
+                auto sides = state.Bodies.ChildSides;
+                m_BodySides.swap(sides);
+                m_Attachments.swap(state.Attachments);
+                m_PieceIds.swap(state.PieceIds);
+                m_SkinSnapshots.swap(state.SkinSnapshots);
+                m_SkinPaletteErrors.swap(state.SkinPaletteErrors);
+                m_RemainLengthTables.swap(state.RemainLengthTables);
+                m_SkinPatch->Islands.TriangleSideBody.swap(triangles);
+                capTable.swap(loops);
+                m_NestedBodiesActive = true;
+                noSeparatedP = plan.RemovedDedupP.size() == input.BodyP.size();
+                return true;
+            }
 
             // nested 병합 뒤 빈 body의 dedup P만 break와 분리 이력에서 제외한다.
             const std::set<uint32_t> removed(plan.RemovedDedupP.begin(), plan.RemovedDedupP.end());
@@ -7009,7 +7040,7 @@ namespace Viewer
         return false;
     }
 
-    // 소유권 준비 전 주입 검증 상태를 보존하고 열린 경계는 게시 전에 거절한다.
+    // 소유권 준비 전 주입 상태를 보존하고 nested 부분 제거도 Missing 재시도로 보낸다.
     bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
         // 새 C로 삭제한 이전 복사본의 늦은 결과도 격리한다.
@@ -7297,7 +7328,8 @@ namespace Viewer
                     }
 
                     // 두 Missing 경로 모두 최초 시도에만 부모를 제외하고 같은 사유로 거절한다.
-                    if ((m_BodySides.size() > 2 || m_ForcedSingle) && relabel.Failure != LoopFailure::None)
+                    if ((m_BodySides.size() > 2 || m_ForcedSingle || (g_MANested && m_NestedPlan))
+                        && relabel.Failure != LoopFailure::None)
                     {
                         const char* failure = relabel.Failure == LoopFailure::Missing ? "Missing"
                             : relabel.Failure == LoopFailure::SharedLoop ? "SharedLoop"
@@ -7512,11 +7544,26 @@ namespace Viewer
         g_MALoopDiagnostics = enabled;
     }
 
-    // 성분 추출과 함께 요청한 owner 옵션만 켜고 잘못된 조합은 한 번 알린다.
+    // 성분 추출과 owner가 유효할 때만 nested 옵션을 켜고 무시한 조합은 한 번 알린다.
     void SkeletalPatchCopy::EnableComponentOwnership(bool enabled, bool componentExtract)
     {
         // 실행 시작의 옵션 파싱에서 유효 여부를 고정한다.
         g_MAComponentOwnership = enabled && componentExtract;
+
+        // 기본값 0인 중첩 소비는 유효한 성분 소유권 옵션에만 종속된다.
+        uint32_t nested = 0;
+        CommandLineArgs::GetInteger(L"ma-nested", nested);
+        g_MANested = nested == 1 && g_MAComponentOwnership;
+        static bool nestedIgnoredLogged = false;
+        if (nested == 1 && !g_MAComponentOwnership && !nestedIgnoredLogged)
+        {
+            nestedIgnoredLogged = true;
+            WritePatchLogSafely([]()
+            {
+                // Quiet에서도 파일 로그에 무시 사유를 한 번 보존한다.
+                return std::string("MANEST ignored reason=comp-owner-off\n");
+            });
+        }
 
         // 반복 설정에서도 무시 사유는 실행당 한 번만 기록한다.
         static bool ignoredLogged = false;
@@ -7551,16 +7598,19 @@ namespace Viewer
         });
     }
 
-    // 별도 계획을 비우고 준비 전 거절·계획 실패의 사유를 한 번만 진단한다.
+    // 별도 계획과 소비 표시를 비우고 유효 nested 요청의 계획 실패는 항상 기록한다.
     void SkeletalPatchCopy::ClearNestedPlan(const char* reason)
     {
         // 진단 전에 상태를 비워 로그 실패나 반복 거절에도 계획이 남지 않게 한다.
         const bool unavailable = m_NestedPlanPending && reason;
         m_NestedPlan.reset();
         m_NestedPlanPending = false;
+        m_NestedBodiesActive = false;
 
-        // 유효 owner의 집합 차이에 대한 미완성 계획만 loop 진단에 남긴다.
-        if (unavailable && g_MALoopDiagnostics)
+        // 유효 nested 요청의 폴백은 항상 기록하고 기본 경로의 진단 조건은 유지한다.
+        if (unavailable && g_MANested)
+            PatchLog("MANEST fallback reason=%s\n", reason);
+        else if (unavailable && g_MALoopDiagnostics)
             PatchLog("MANEST plan unavailable reason=%s\n", reason);
     }
 
@@ -7908,7 +7958,7 @@ namespace Viewer
         }
     }
 
-    // 몸체 준비와 큐 실패는 HUD에 남기고 실제 게시 전에는 이전 거절을 보존한다.
+    // 중첩 압축 결과는 게시 전에 안전 거절하고 기존 몸체 준비·큐 실패는 HUD에 남긴다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
         // 성능 로그에 마무리 단계 시작 시각과 CPU 구간을 남긴다.
@@ -7929,6 +7979,28 @@ namespace Viewer
 
         if (result.Status == CutResultStatus::Published)
         {
+            // CA-4e4b 연결 전에는 성공한 중첩 압축도 break·detach·mask 게시 없이 폐기한다.
+            if (m_NestedBodiesActive)
+            {
+                const auto* compacted = GetBodyResult();
+                if (!compacted)
+                {
+                    RejectCutResult(scene, "nested compaction failed");
+                    return;
+                }
+                WritePatchLogSafely([&]()
+                {
+                    // 진단 문자열 할당·출력 실패도 공통 거절과 자원 정리를 막지 않는다.
+                    std::ostringstream triangles;
+                    for (size_t body = 0; body < compacted->Triangles.size(); ++body)
+                        triangles << (body ? " " : "") << body << ":" << compacted->Triangles[body];
+                    PatchLog("MANEST bodies=%zu tris=[%s]\n", compacted->Triangles.size(), triangles.str().c_str());
+                    return std::string();
+                });
+                RejectCutResult(scene, "nested publish pending");
+                return;
+            }
+
             // body 0/1은 A/B이며 cutter side 순서와 독립이다.
             auto* staging = scene.FindObject(m_CopyOwner);
 

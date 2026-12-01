@@ -14,7 +14,7 @@ static Result Fail(const char* reason)
     return r;
 }
 
-// 계층과 loop 입력을 검증하고 가장 깊은 후보의 성분 소유권을 body 표로 바꾼다.
+// 계층과 loop 입력을 검증하고 가장 깊은 후보를 기본 dedup 또는 명시한 P별 body에 배정한다.
 Result Build(const Input& in)
 {
     // 그래프 실패와 모호함은 소유권 계산 전에 요청 전체를 폴백한다.
@@ -41,17 +41,19 @@ Result Build(const Input& in)
         for (uint32_t comp : loop.second)
             if (comp >= count) return Fail("unresolved-loops");
 
-    // 후보 P와 dedup 순서의 body 번호를 유일하게 등록한다.
+    // 후보 P와 요청이 선택한 순서의 body 번호를 유일하게 등록한다.
+    const auto& bodyP = in.BodyP.empty() ? in.DedupP : in.BodyP;
     std::map<uint32_t, size_t> indices;
     std::map<uint32_t, uint32_t> bodies;
     for (size_t i = 0; i < in.Cuts.size(); ++i)
         if (in.Cuts[i].P == UINT32_MAX || !indices.emplace(in.Cuts[i].P, i).second)
             return Fail("invalid-p");
-    for (size_t i = 0; i < in.DedupP.size(); ++i)
-        if (!indices.count(in.DedupP[i]) || !bodies.emplace(in.DedupP[i], uint32_t(i + 1)).second)
+    for (size_t i = 0; i < bodyP.size(); ++i)
+        if (!indices.count(bodyP[i]) || !bodies.emplace(bodyP[i], uint32_t(i + 1)).second)
             return Fail("invalid-dedup");
+    if (!in.BodyP.empty() && bodies.size() != indices.size()) return Fail("invalid-body-p");
 
-    // 각 P의 전체 조상 경로로 순환을 검사하고 가장 가까운 dedup 조상을 찾는다.
+    // 각 P의 전체 조상 경로로 순환을 검사하고 선택한 body의 가장 가까운 P를 찾는다.
     Result r;
     std::vector<std::vector<uint32_t>> paths(in.Cuts.size());
     std::vector<uint32_t> cutBody(in.Cuts.size());
@@ -115,11 +117,11 @@ Result Build(const Input& in)
     for (size_t i = 0; i < in.Cuts.size(); ++i)
         if (!separated[i]) r.NotSeparated.push_back(in.Cuts[i].P);
 
-    // nested 병합이 끝난 body에 성분이 하나도 없을 때만 dedup P를 제거한다.
-    std::vector<bool> bodyOwned(in.DedupP.size() + 1, false);
+    // 선택한 body에 성분이 하나도 없으면 nested P도 같은 Missing 제거 대상으로 남긴다.
+    std::vector<bool> bodyOwned(bodyP.size() + 1, false);
     for (uint32_t body : r.ComponentBody) bodyOwned[body] = true;
-    for (size_t i = 0; i < in.DedupP.size(); ++i)
-        if (!bodyOwned[i + 1]) r.RemovedDedupP.push_back(in.DedupP[i]);
+    for (size_t i = 0; i < bodyP.size(); ++i)
+        if (!bodyOwned[i + 1]) r.RemovedDedupP.push_back(bodyP[i]);
 
     // 모든 정상 loop의 양쪽과 그래프 노드 순서의 triangle-side 몸체를 보존한다.
     for (const auto& loop : in.LoopComp)

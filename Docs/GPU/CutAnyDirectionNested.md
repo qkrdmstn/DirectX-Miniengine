@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2·CA-4e3 완료, 다음 CA-4e4
+﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2·CA-4e3 완료, CA-4e4a 리뷰 반영·CPU D/R PASS(이 커밋); Release 빌드 접근 거부로 현 소스 런타임 검증 미완료
 
 # CA-4d/4e 중첩 P 분리 결정
 
@@ -29,7 +29,9 @@
 | CA-4e1 | `BuildCutBodyGroups` nearest-P 배정 | `SkeletalPatchTests` nested 기대 갱신, 깊이 3·입력 순서·중복·순환 |
 | CA-4e2 | 구현(미커밋): owner on·집합 차이가 있을 때 `RequestBody`의 별도 nested 계획·`ChildSide`·요청 pose 상태 생성, 기존 dedup 소비 유지 | CPU Debug/Release 각각 309/309 PASS; GPU·런타임 미실행 |
 | CA-4e3 | 완료: P별 자식 root record 생성 함수(게시 미연결)와 자기 P 제외·순서 무관 적용 | CPU Debug/Release 각각 654 PASS: 6순열·반복·재절단·다른 owner·SourceFrozen·dedup 동등; Release 회귀 8/8, CutAnywhere on·off SKINSTALE 0·07/08 유지; 리뷰 should 2(빌더·실제 재절단 테스트 부재)는 CA-4e4 런타임(셀 03·07/08)으로 확인 |
-| CA-4e4 | 통합: 소유권 body 확장 → nested break 요청 → `ConsumeMultiBreak` 게시 | 아래 완료 조건 |
+| CA-4e4 | 통합(4e4a·4e4b로 분할): 소유권 body 확장 → nested break 요청 → `ConsumeMultiBreak` 게시 | 아래 완료 조건 |
+| CA-4e4a | 구현·리뷰 반영(이 커밋): `-ma-nested 1` 소유권 body 확장·요청 pose 상태 소비, 압축 성공 뒤 안전 거절·계획 실패 사유 상시 기록 | CPU D/R PASS; Release 빌드 접근 거부. 기존 exe 회귀 8/8·CutAnywhere on/nested/off CRASH 0, 셀 03 두 모델 bodies=4·안전 거절; 현 소스 런타임·장면 전후 직접 비교 미완료 |
+| CA-4e4b | 예정: nested break requests + nested detach records + `ConsumeMultiBreak` publish | 아래 완료 조건 및 셀 03·07/08·강제 실패·stale |
 
 ## 완료 조건
 
@@ -72,3 +74,27 @@
 - 기존 등록 파일인 `SegmentJointSelection.h`와 `Scene/tests/SkeletalPatchTests.cpp`를 확장했다. 신규 파일은 없으므로 vcxproj/filters 등록 추가는 없다. 추가 코드는 C++14 문법이다.
 - 테스트 헤더의 cl 명령으로 CPU Debug/Release 각각 654 PASS. 산출물은 `%TEMP%/CA4e3/{Debug,Release}`에만 둔다. 6순열에서 A·척추·양팔·subtree 내부 부착, 반복 무변경, 재절단의 이력 따라잡기·기존 값 보존, 다른 owner/model 제외, SourceFrozen, 기존 dedup 슬롯 선택 동등을 검사한다.
 - 한계: 실제 게시·GPU 팔레트·SKINSTALE 진단과 런타임은 미실행이다. nested record 소비 전환과 통합 검증은 CA-4e4 범위다. MSBuild와 커밋은 실행하지 않았다.
+
+## CA-4e4a 구현 근거
+
+- `EnableComponentOwnership`은 `-ma-nested 1`(기본 0)을 유효한 `-ma-comp-owner`에만 종속시킨다. owner가 무효하면 `MANEST ignored reason=comp-owner-off`를 실행당 한 번 남긴다. 기본 0은 기존 dedup 소유권·상태·게시 경로를 유지한다.
+- `ComponentOwnership::Build`의 선택적 `Input::BodyP`는 `m_NestedPlan.Bodies.Roots` 순서의 P마다 body i+1을 지정한다(A=0). 가장 깊은 P 우선·A 보호·독립 성분 A 규칙은 유지한다. `RemovedDedupP`는 빈 nested body의 P도 포함하며 부분 제거는 기존 Missing 제외·1회 재시도로 보낸다.
+- `PrepareOwnership`은 nested body 수로 triangle-side·loop-side 표 범위를 검증한 뒤 ChildSide·attachment·piece ID·skin snapshot·palette error·remain-length 배열을 요청 pose 계획의 값으로 함께 전환한다. 길이표는 A만 채운 기존 계획을 그대로 쓴다.
+- `FinishCutResult`는 분류·비동기 압축 성공 후 `MANEST bodies=<n> tris=[b:count..]`를 남기고 `nested publish pending`으로 공통 무변경 거절한다. 압축 실패도 공통 거절하며 기존 side 게시로 폴백하지 않는다. 두 MANEST 결과 로그는 Quiet에서도 보존한다. 다음 요청·Reset·거절에서 활성 표시와 계획을 지운다.
+- `m_MultiBreaks`·detach record·`PrepareMultiBodies`·`PrepareMultiPublication`·`ConsumeMultiBreak` 게시 연결은 변경하지 않았다. CA-4e4b에서 nested 입력으로 전환한다.
+- CPU 테스트는 척추+양팔 4 bodies, 명시 순서·후보 순서 독립, deepest-P, A 보호, 독립 성분 A, 양쪽 표, 팔·척추 부분 제거, 잘못된 body 입력, 기본 dedup 복귀를 검사한다. 헤더의 cl 명령으로 ComponentOwnershipTests와 SkeletalPatchTests(654 checks)를 Debug/Release 각각 통과했다. 산출물·로그는 `%TEMP%/CA4e4a/`에만 둔다. 두 테스트 빌드·실행 합계는 Debug 약 6초, Release 약 14초였다.
+- 리뷰 반영(이 커밋): `ClearNestedPlan`은 유효한 `-ma-nested 1` 요청의 미완성 계획을 폐기할 때 `MANEST fallback reason=...`을 diag와 Quiet에 관계없이 기록한다. `PatchLog`의 Quiet 허용 목록에 같은 접두사를 추가했다. nested 0의 기존 진단 조건·출력은 유지한다.
+- 2026-12-01 재검증: 헤더 cl 명령으로 ComponentOwnershipTests·SkeletalPatchTests를 Debug/Release 모두 통과했다(SkeletalPatchTests 각각 654 checks). 두 테스트 빌드·실행 합계 Debug 10.3초, Release 16.6초. 산출물·러너·로그는 `%TEMP%/CA4e4a-Verify/`에 둔다.
+- 요청한 MSBuild Release 명령은 1회 실행했고 52.7초 뒤 실패했다. MeshCutting/Model의 `.lastbuildstate`와 Jolt CMake 캐시 쓰기가 접근 거부됐다. exe는 2026-12-01 16:40:18 파일 그대로이므로 아래 결과는 기존 exe에 한정하며 이번 로그 수정의 실행 검증으로 간주하지 않는다. 커밋은 하지 않았다.
+- 기존 Release exe 회귀 8종은 작업 디렉터리 `MiniEngine/ModelViewer`에서 각 120초 제한으로 실행해 8/8 PASS(모두 exit=0·대문자 FAIL 없음·timeout 없음, 사례당 8.9~15.5초). 러너는 Run-CutAnywhere와 같은 `%TEMP%/SP6-SkeletalPatchChecks.log`의 실행별 추가 바이트 구간만 복사한다.
+
+| 기존 exe CutAnywhere | PASS | REJECTED | FAIL | EXPECTED-REJECT | CRASH | 기준 대비 차이 |
+| --- | --- | --- | --- | --- | --- | --- |
+| owner on | 14 | 4 | 2 | 1 | 0 | CA-4c3d 합계 일치, CesiumMan 03 게시 |
+| owner on + nested | 8 | 10 | 2 | 1 | 0 | 두 모델 03 안전 거절; 그 외 Xbot 02·04·06, CesiumMan 02가 새로 `nested publish pending` 거절 |
+| owner off | 12 | 6 | 2 | 1 | 0 | CesiumMan 03 재시도 후 uncapped 13, 07·08 각 3요청 uncapped 거절 유지 |
+
+- 세 행렬의 FAIL 2건은 모두 기존 Xbot 09/10의 `MI4h1 transformed selection mismatch`; 검사된 SKINSTALE>0은 0, published-unchecked는 0이다. patch 로그의 D3D12 ERROR/CORRUPTION·DXGI_ERROR_DEVICE 패턴은 0이나 전체 디버그 계층 출력은 수집하지 않았다. 원시 로그·요청별 CSV는 `owner-on/`, `owner-nested/`, `owner-off/`에 있다.
+- nested 셀 03: Xbot `MANEST bodies=4 tris=[0:2914 1:98 2:82 3:84]`, CesiumMan `MANEST bodies=4 tris=[0:206 1:345 2:46 3:50]`. 둘 다 `cut=0 outcome=rejected reason="nested publish pending"`이며 게시 로그가 없다. 소스의 `FinishCutResult` → `RejectCutResult`는 break·mask 게시 전에 숨긴 준비물을 폐기한다. 장면 전체의 전후 상태를 직접 비교하는 런타임 로그는 없어 실제 불변성 검증은 미완료로 남긴다.
+- 장치 레지스트리에서 NVIDIA GeForce MX450(32.0.15.9186), Intel Iris Xe(27.20.100.9415)를 확인했다. 실제 선택 어댑터는 이번 patch 로그에 없어 확정하지 않았다.
+- 남은 검증: 빌드 쓰기 권한을 해결한 뒤 현 소스의 Release 빌드·런타임, diag off/Quiet의 계획 실패 주입과 장면 전후 직접 비교. 척추 body의 팔 경계 길이 보정과 실제 nested 분리·게시는 후속 범위다.

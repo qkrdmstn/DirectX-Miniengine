@@ -381,7 +381,8 @@ namespace Viewer
             std::vector<float> SkinPaletteErrors;
             std::vector<RemainLengthTable> RemainLengthTables; // A만 채운다.
         };
-        std::unique_ptr<NestedRequestPlan> m_NestedPlan; // CA-4e4 전에는 기존 파이프라인에서 소비하지 않는다.
+        std::unique_ptr<NestedRequestPlan> m_NestedPlan; // CA-4e4a는 소유권 성공 뒤 body 상태만 소비한다.
+        bool m_NestedBodiesActive = false; // 압축 뒤 게시를 차단할 요청 단위 표시이다.
         bool m_NestedPlanPending = false; // 집합 차이를 발견한 뒤 계획 성공 또는 실패 진단까지 유지한다.
         // 별도 계획을 비우고 아직 준비하지 못한 중첩 입력의 실패를 한 번만 진단한다.
         void ClearNestedPlan(const char* reason = nullptr);
