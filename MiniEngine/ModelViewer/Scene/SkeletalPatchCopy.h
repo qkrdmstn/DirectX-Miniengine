@@ -9,6 +9,7 @@
 #include "PostCutGraph.h"
 #include "AnchorClassify.h"
 #include "CollisionDebugDraw.h"
+#include "ComponentOwnership.h"
 #include "../../MeshCutting/Geometry/CutPlane.h"
 
 namespace Viewer
@@ -343,6 +344,11 @@ namespace Viewer
             std::string Fallback;
         };
         std::unique_ptr<OwnershipInput> m_Ownership; // 유효 옵션에서만 할당하며 다음 요청/Reset까지 보존한다.
+        std::vector<ComponentOwnership::BodyKind> m_BodyKinds; // 독립 body가 있는 요청에서만 기존 분기를 대체한다.
+        // A/B 상태 뒤에 요청 pose 고정 독립 body의 배열 슬롯을 준비한다.
+        void PrepareIndependentState(size_t breakCount, size_t independentCount);
+        // 독립 계획의 종류 구성을 우선하고 기존 요청의 분기는 그대로 유지한다.
+        bool UsesMultiBodyPlan() const;
         // 추출된 section의 공통 N을 확정하고 체크 실행에서만 PS-1 결과를 기록한다.
         void CheckPatchSkin(const SkeletalPatchBuffers& patch);
         struct DetachRecord

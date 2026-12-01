@@ -5,6 +5,31 @@
 
 namespace ComponentOwnership
 {
+// A 하나와 B별 break 및 독립 슬롯의 순서를 명시한다.
+std::vector<BodyKind> BuildBodyKinds(uint32_t breaks, uint32_t independent)
+{
+    // A/B 순서는 기존 body 번호를 보존하고 독립 body는 끝에 붙인다.
+    std::vector<BodyKind> kinds(1, BodyKind::A);
+    kinds.insert(kinds.end(), breaks, BodyKind::B);
+    kinds.insert(kinds.end(), independent, BodyKind::Independent);
+    return kinds;
+}
+
+// A/B/독립 순서와 결정 7의 두 불변식을 함께 검사한다.
+bool ValidateBodyPlan(const std::vector<BodyKind>& kinds, size_t breaks, size_t bodies)
+{
+    // A는 첫 슬롯 하나뿐이며 B 뒤에는 독립 body만 허용한다.
+    if (kinds.empty() || kinds.front() != BodyKind::A || kinds.size() != bodies) return false;
+    size_t b = 0, independent = 0;
+    for (size_t i = 1; i < kinds.size(); ++i)
+    {
+        if (kinds[i] == BodyKind::B && !independent) ++b;
+        else if (kinds[i] == BodyKind::Independent) ++independent;
+        else return false;
+    }
+    return breaks == b && bodies == 1 + b + independent;
+}
+
 // 실패한 요청의 부분 소유권 표가 외부로 나가지 않게 한다.
 static Result Fail(const char* reason)
 {

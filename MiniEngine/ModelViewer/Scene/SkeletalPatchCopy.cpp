@@ -5027,7 +5027,7 @@ namespace Viewer
             }), m_DetachHistory.end());
     }
 
-    // 별도 중첩 계획의 자식 root마다 같은 요청 시점 snapshot을 복사해 게시 후보를 만든다.
+    // 별도 중첩 계획의 B 자식 root마다 요청 snapshot을 복사하고 독립 body는 제외한다.
     std::vector<SkeletalPatchCopy::DetachRecord> SkeletalPatchCopy::BuildNestedDetachRecords() const
     {
         // 미완성 계획과 요청 snapshot이 없는 경우에는 게시 후보를 만들지 않는다.
@@ -5040,6 +5040,10 @@ namespace Viewer
         std::vector<DetachRecord> records;
         for (size_t i = 0; i < m_NestedPlan->DetachRoots.size(); ++i)
         {
+            // 독립 body는 관절 분리 이력을 만들지 않는다.
+            if (!m_BodyKinds.empty() && m_BodyKinds.at(i + 1) != ComponentOwnership::BodyKind::B) continue;
+
+            // B에만 기존 요청 pose와 선택 자식 root를 복사한다.
             auto record = m_PendingDetach;
             record.RootNode = m_NestedPlan->DetachRoots[i];
             record.OwnP = m_NestedPlan->Bodies.Roots[i];
@@ -6894,13 +6898,55 @@ namespace Viewer
         }
     }
 
-    // 저장된 입력으로 소유권·nested 상태와 선택적 독립 진단 계획을 만들고 부분 제거는 Missing으로 반환한다.
+    // 독립 계획은 B 하나만 있는 경우에만 단일 경로를 선택한다.
+    bool SkeletalPatchCopy::UsesMultiBodyPlan() const
+    {
+        // 독립 계획이 없는 요청은 기존 side 수 분기를 그대로 보존한다.
+        if (m_BodyKinds.empty()) return m_BodySides.size() != 2;
+
+        // 독립 body 또는 여러 B가 있으면 다중 준비 경로다.
+        return std::count(m_BodyKinds.begin(), m_BodyKinds.end(), ComponentOwnership::BodyKind::B) != 1
+            || std::find(m_BodyKinds.begin(), m_BodyKinds.end(), ComponentOwnership::BodyKind::Independent) != m_BodyKinds.end();
+    }
+
+    // 요청 pose에 고정한 독립 body 상태를 A/B 뒤에 붙이고 게시 전 종류 불변식을 확정한다.
+    void SkeletalPatchCopy::PrepareIndependentState(size_t breakCount, size_t independentCount)
+    {
+        // 독립 body가 없는 요청의 배열과 분기는 기존 상태 그대로 유지한다.
+        if (!independentCount) return;
+        const size_t base = 1 + breakCount, count = base + independentCount;
+        if (m_SkinSnapshots.size() != base || m_Attachments.size() != base
+            || m_PieceIds.size() != base || m_RemainLengthTables.size() != base
+            || m_SkinPaletteErrors.size() != base || m_BodySides.size() != base)
+            throw std::runtime_error("independent state count mismatch");
+
+        // 요청 snapshot의 팔레트만 남기고 부착 보정과 애니메이션 추종을 제거한다.
+        auto snapshot = m_SkinSnapshots.front();
+        snapshot.Frozen.assign(snapshot.JointsAtCut.size(), 1);
+        snapshot.AttachNode = UINT32_MAX;
+        snapshot.AttachAtCut = Math::Matrix4(Math::kIdentity);
+        snapshot.AnimFollow = false;
+        snapshot.AnimOffset.clear();
+
+        // 독립 body의 ID 슬롯과 빈 길이표를 확보하며 물리 부착은 만들지 않는다.
+        m_SkinSnapshots.resize(count, snapshot);
+        m_Attachments.resize(count);
+        for (size_t body = base; body < count; ++body) m_Attachments[body].NodeId = UINT32_MAX;
+        m_PieceIds.resize(count, InvalidComponentId);
+        m_RemainLengthTables.resize(count);
+        m_SkinPaletteErrors.resize(count, 0);
+        m_BodySides.resize(count, UINT32_MAX);
+        m_BodyKinds = ComponentOwnership::BuildBodyKinds(uint32_t(breakCount), uint32_t(independentCount));
+    }
+
+    // 저장된 소유권 계획을 소비하고 독립 성분을 A/B 뒤에 배정하며 부분 제거는 Missing으로 반환한다.
     bool SkeletalPatchCopy::PrepareOwnership(const CutResultEntry& result,
         std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP,
         std::vector<uint32_t>& missingParents)
     {
         // 실패 시 원본 라벨과 break 목록을 보존하고 요청당 한 줄만 폴백을 남긴다.
         std::string failure;
+        bool independentTransition = false;
         try
         {
             // 요청 snapshot과 기존 dedup body 슬롯의 일치를 먼저 검사한다.
@@ -6911,7 +6957,7 @@ namespace Viewer
             if (!m_SkinPatch || stored.DedupCuts.size() + 1 != m_BodySides.size())
                 throw std::runtime_error("body-count-mismatch");
             const bool nested = g_MANested && m_NestedPlan && m_NestedPlan->Bodies.NestedBodies;
-            const size_t bodyCount = nested ? m_NestedPlan->Bodies.Roots.size() + 1 : m_BodySides.size();
+            const size_t baseBodyCount = nested ? m_NestedPlan->Bodies.Roots.size() + 1 : m_BodySides.size();
             ComponentOwnership::Input input;
             if (nested) input.BodyP = m_NestedPlan->Bodies.Roots;
             input.GraphValid = stored.Valid;
@@ -6979,10 +7025,10 @@ namespace Viewer
             }
 
             // 순수 계획은 요청당 한 번 만들고 실패한 계획의 부분 표는 소비하지 않는다.
-            const auto plan = ComponentOwnership::Build(input);
+            auto plan = ComponentOwnership::Build(input);
             if (!plan.Valid) throw std::runtime_error(plan.Fallback);
 
-            // nested의 조기 반환과 Missing 거절 전에도 진단만 남기고 독립 계획은 소비하지 않는다.
+            // nested의 조기 반환과 Missing 거절 전에도 독립 후보 진단을 남긴다.
             if (input.PlanIndependent && g_MALoopDiagnostics && !CutPerf::Quiet()) WritePatchLogSafely([&]()
             {
                 // 미소유 성분별 패치·원본 수와 패치 없는 잔존 셸 수를 기록한다.
@@ -7001,7 +7047,7 @@ namespace Viewer
             });
 
             // 부분 제거는 표나 break를 바꾸지 않고 기존 Missing 거절·재시도로 넘긴다.
-            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < bodyCount - 1)
+            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < baseBodyCount - 1)
             {
                 missingParents = plan.RemovedDedupP;
                 try
@@ -7017,6 +7063,21 @@ namespace Viewer
                     // 로그 장치 실패도 Missing 거절·재시도 경로를 유지한다.
                 }
                 return false;
+            }
+
+            // P=0은 기존 거절로 보내고 B가 유지된 요청만 독립 body 표를 소비한다.
+            const size_t independentCount = plan.RemovedDedupP.empty() ? plan.IndependentBodies.size() : 0;
+            const size_t bodyCount = baseBodyCount + independentCount;
+            independentTransition = independentCount != 0;
+            if (independentCount)
+            {
+                for (const auto& body : plan.IndependentBodies)
+                    plan.ComponentBody.at(body[0]) = body[1];
+                for (size_t node = 0; node < input.Comp.size(); ++node)
+                    if (input.Comp[node] != UINT32_MAX)
+                        plan.NodeBody[node] = plan.ComponentBody.at(input.Comp[node]);
+                for (const auto& loop : input.LoopComp)
+                    plan.LoopBody[loop.first] = { plan.ComponentBody.at(loop.second[0]), plan.ComponentBody.at(loop.second[1]) };
             }
 
             // 모든 P가 유지되거나 제거된 계획만 소유권 표로 변환한다.
@@ -7044,10 +7105,12 @@ namespace Viewer
             if (nested)
             {
                 auto& state = *m_NestedPlan;
-                if (state.Bodies.ChildSides.size() != bodyCount || state.Attachments.size() != bodyCount
-                    || state.PieceIds.size() != bodyCount || state.SkinSnapshots.size() != bodyCount
-                    || state.SkinPaletteErrors.size() != bodyCount || state.RemainLengthTables.size() != bodyCount
-                    || state.Breaks.size() + 1 != bodyCount || bodyCount < 3)
+                if (state.Bodies.ChildSides.size() != baseBodyCount || state.Attachments.size() != baseBodyCount
+                    || state.PieceIds.size() != baseBodyCount || state.SkinSnapshots.size() != baseBodyCount
+                    || state.SkinPaletteErrors.size() != baseBodyCount || state.RemainLengthTables.size() != baseBodyCount
+                    || (independentCount ? !ComponentOwnership::ValidateBodyPlan(
+                        ComponentOwnership::BuildBodyKinds(uint32_t(baseBodyCount - 1), uint32_t(independentCount)),
+                        state.Breaks.size(), bodyCount) : state.Breaks.size() + 1 != baseBodyCount) || baseBodyCount < 3)
                     throw std::runtime_error("nested-state-count-mismatch");
 
                 // 요청 뒤 CheckPatchSkin이 확정한 MeshNode·허용 여부를 body별 snapshot에 이어받는다.
@@ -7074,6 +7137,7 @@ namespace Viewer
                 m_SkinSnapshots.swap(state.SkinSnapshots);
                 m_SkinPaletteErrors.swap(state.SkinPaletteErrors);
                 m_RemainLengthTables.swap(state.RemainLengthTables);
+                PrepareIndependentState(baseBodyCount - 1, independentCount);
                 m_SkinPatch->Islands.TriangleSideBody.swap(triangles);
                 capTable.swap(loops);
                 m_NestedBodiesActive = true;
@@ -7108,6 +7172,9 @@ namespace Viewer
             m_PendingDetachRoots = std::move(detachRoots);
             noSeparatedP = separated == 0;
 
+            // 단일 B도 독립 body 수와 무관하게 기존 단일 break 하나로 표현한다.
+            PrepareIndependentState(separated, independentCount);
+
             // 계획 요약은 기존 diag 조건에서만 기록하며 Quiet 요청의 계산은 유지한다.
             if (g_MALoopDiagnostics && !CutPerf::Quiet()) WritePatchLogSafely([&]()
             {
@@ -7127,11 +7194,17 @@ namespace Viewer
         }
         catch (const std::exception& error)
         {
+            // 독립 상태 전환 실패는 기존 A/B 게시로 폴백하지 않고 공통 거절로 보낸다.
+            if (independentTransition) throw;
+
             // 표 생성과 변환의 예외는 해당 요청의 기존 경로로 격리한다.
             failure = error.what();
         }
         catch (...)
         {
+            // 전환 도중 알 수 없는 실패도 기존 A/B 게시로 빠지지 않게 한다.
+            if (independentTransition) throw;
+
             // 알 수 없는 매핑 실패도 같은 단일 폴백 로그로 남긴다.
             failure = "unknown";
         }
@@ -7403,7 +7476,7 @@ namespace Viewer
             bool classifyBodies = true;
 
             // 두 body 슬롯만으로 P=0을 단일 A/B 폴백에 넣지 않는다.
-            const bool legacySingleAB = m_SelectionPCount >= 1 && m_BodySides.size() == 2 && !m_ForcedSingle;
+            const bool legacySingleAB = m_SelectionPCount >= 1 && !UsesMultiBodyPlan() && !m_ForcedSingle;
 
             // 준비된 소유권 경로의 주입도 부분 제거와 같은 Missing 거절·재시도로 보낸다.
             const bool injectOwnershipMissing = m_SkinPatch && ownerReady
@@ -7725,7 +7798,7 @@ namespace Viewer
         });
     }
 
-    // 별도 계획과 소비 표시를 비우고 유효 nested 요청의 계획 실패는 항상 기록한다.
+    // 별도 계획과 body 종류를 비우고 유효 nested 요청의 계획 실패는 항상 기록한다.
     void SkeletalPatchCopy::ClearNestedPlan(const char* reason)
     {
         // 진단 전에 상태를 비워 로그 실패나 반복 거절에도 계획이 남지 않게 한다.
@@ -7734,6 +7807,7 @@ namespace Viewer
         m_NestedPlanPending = false;
         m_NestedBodiesActive = false;
         m_NestedDetach.clear();
+        m_BodyKinds.clear();
 
         // 유효 nested 요청의 폴백은 항상 기록하고 기본 경로의 진단 조건은 유지한다.
         if (unavailable && g_MANested)
@@ -7857,9 +7931,12 @@ namespace Viewer
         m_MultiPieces.clear();
     }
 
-    // batch 제출 전에 전체 게시 용량과 조각 component 및 부착 값을 준비한다.
+    // batch 제출 전에 A/B 게시를 준비하며 독립 body의 미구현 게시는 차단한다.
     void SkeletalPatchCopy::PrepareMultiPublication(Scene& scene)
     {
+        // 독립 body는 굽기 구현 전까지 부착 조각으로 게시할 수 없다.
+        if (!m_BodyKinds.empty()) throw std::runtime_error("indep publish pending");
+
         // 원본 owner와 숨긴 몸체의 대응을 확인한다.
         auto* owner = scene.FindObject(m_Break.Owner);
         auto* staging = scene.FindObject(m_CopyOwner);
@@ -8014,9 +8091,12 @@ namespace Viewer
         return true;
     }
 
-    // n+1 압축 몸체의 숨긴 component와 skin을 검증하고 원본 상태 보존을 확인한다.
+    // A/B 압축 몸체의 숨긴 skin을 검증하고 독립 body는 굽기 단계 구현을 기다린다.
     void SkeletalPatchCopy::PrepareMultiBodies(Scene& scene)
     {
+        // 독립 snapshot에는 부착 노드가 없으므로 기존 skin 준비에 넘기지 않는다.
+        if (!m_BodyKinds.empty()) throw std::runtime_error("indep publish pending");
+
         // 강제 revision 불일치에서도 원본을 건드리지 않고 기존 거절 경로를 검증한다.
         uint32_t stale = 0;
         CommandLineArgs::GetInteger(L"skeletal-multi-stale", stale);
@@ -8087,7 +8167,7 @@ namespace Viewer
         }
     }
 
-    // 중첩 압축 결과도 기존 다중 batch 게시로 이어가고 몸체 준비·큐 실패는 HUD에 남긴다.
+    // 계획별 압축 결과를 소비하고 독립 body는 게시 전에 장면 불변 거절로 끝낸다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
         // 성능 로그에 마무리 단계 시작 시각과 CPU 구간을 남긴다.
@@ -8108,6 +8188,67 @@ namespace Viewer
 
         if (result.Status == CutResultStatus::Published)
         {
+            // 독립 계획은 압축 성공과 break/B 대응을 확인하고 게시·mask·break 전에 거절한다.
+            if (!m_BodyKinds.empty())
+            {
+                const auto* compacted = GetBodyResult();
+                const size_t breaks = m_MultiBreaks.empty() ? size_t(m_BreakReady) : m_MultiBreaks.size();
+                if (!compacted || !ComponentOwnership::ValidateBodyPlan(m_BodyKinds, breaks, compacted->Triangles.size())
+                    || compacted->Triangles.size() != m_BodySides.size())
+                {
+                    RejectCutResult(scene, "independent body mismatch");
+                    return;
+                }
+
+                // 압축된 독립 조각은 숨긴 owner에만 ID를 발급하고 skin·물리 부착 없이 폐기한다.
+                try
+                {
+                    auto* staging = scene.FindObject(m_CopyOwner);
+                    if (!staging) throw std::runtime_error("Cut staging owner missing");
+                    const auto revision = GeometryRevision::FromGenerated(compacted->Geometry);
+                    for (size_t body = 0; body < m_BodyKinds.size(); ++body)
+                    {
+                        if (m_BodyKinds[body] != ComponentOwnership::BodyKind::Independent) continue;
+                        auto& piece = staging->AddMeshComponent(revision->SelectSections(compacted->Sections.at(body)));
+                        piece.PublishVisible = false;
+                        m_PieceIds.at(body) = piece.GetId();
+                    }
+                }
+                catch (const std::exception& error)
+                {
+                    // ID 준비 실패도 원본을 바꾸지 않는 공통 거절로 끝낸다.
+                    RejectCutResult(scene, error.what());
+                    return;
+                }
+                catch (...)
+                {
+                    // 비표준 할당 실패도 숨긴 owner를 정리한다.
+                    RejectCutResult(scene, "independent ID preparation failed");
+                    return;
+                }
+
+                // Quiet에서도 종류와 body별 압축 삼각형 수를 한 줄 남긴다.
+                try
+                {
+                    // 로그 할당 실패는 정상 거절과 숨긴 준비물 정리를 방해하지 않는다.
+                    std::ostringstream kinds, triangles;
+                    for (size_t body = 0; body < m_BodyKinds.size(); ++body)
+                    {
+                        kinds << (body ? " " : "") << (m_BodyKinds[body] == ComponentOwnership::BodyKind::A ? "A"
+                            : m_BodyKinds[body] == ComponentOwnership::BodyKind::B ? "B" : "Independent");
+                        triangles << (body ? " " : "") << body << ":" << compacted->Triangles[body];
+                    }
+                    PatchLog("MAINDEP bodies=%zu kinds=[%s] tris=[%s]\n", m_BodyKinds.size(),
+                        kinds.str().c_str(), triangles.str().c_str());
+                }
+                catch (...)
+                {
+                    // 로그 실패와 무관하게 미구현 게시는 정상 거절한다.
+                }
+                RejectCutResult(scene, "indep publish pending");
+                return;
+            }
+
             // 중첩 압축은 body·break 대응을 확인하고 기존 다중 게시 경로로 이어간다.
             if (m_NestedBodiesActive)
             {
@@ -8140,7 +8281,7 @@ namespace Viewer
             auto* staging = scene.FindObject(m_CopyOwner);
 
             // 다중 몸체는 숨긴 skin 준비 뒤 batch 제출 또는 기존 합집합 진단으로 나눈다.
-            if (m_BodySides.size() != 2)
+            if (UsesMultiBodyPlan())
             {
                 // 준비 중 어느 예외가 발생해도 완료 기록 전에 부분 생성물을 폐기한다.
                 const auto preparedOwner = m_CopyOwner;

@@ -368,10 +368,34 @@ static void CheckTriangleCounts()
     Check(plan.MergedSmall == std::vector<uint32_t>({ 1, 3 }));
 }
 
+// 단일·다중 B와 독립 body 조합 및 잘못된 불변식을 검사한다.
+static void CheckBodyKinds()
+{
+    // 독립 슬롯은 A/B 뒤에 있으며 break 수는 B 수와만 대응한다.
+    using namespace ComponentOwnership;
+    const auto single = BuildBodyKinds(1, 0);
+    Check(single == std::vector<BodyKind>({ BodyKind::A, BodyKind::B }));
+    Check(ValidateBodyPlan(single, 1, 2));
+    const auto mixed = BuildBodyKinds(2, 6);
+    Check(mixed.size() == 9 && mixed[2] == BodyKind::B && mixed[3] == BodyKind::Independent);
+    Check(ValidateBodyPlan(mixed, 2, 9));
+    Check(!ValidateBodyPlan(mixed, 8, 9));
+    Check(!ValidateBodyPlan(mixed, 2, 3));
+
+    // P=0도 순수 계획에서는 표현하되 잘못된 종류·순서는 거절한다.
+    Check(ValidateBodyPlan(BuildBodyKinds(0, 2), 0, 3));
+    Check(ValidateBodyPlan(BuildBodyKinds(0, 0), 0, 1));
+    Check(!ValidateBodyPlan({}, 0, 0));
+    Check(!ValidateBodyPlan({ BodyKind::B }, 0, 1));
+    Check(!ValidateBodyPlan({ BodyKind::A, BodyKind::A }, 0, 2));
+    Check(!ValidateBodyPlan({ BodyKind::A, BodyKind::Independent, BodyKind::B }, 1, 3));
+}
+
 // 기본 및 nested 소유권과 독립 계획 및 잘못된 입력의 요청 단위 폴백을 검사한다.
 int main() try
 {
     // 변환과 저장 입력 및 방어 경계를 먼저 검사한다.
+    CheckBodyKinds();
     CheckConversions();
     CheckStoredInput();
     CheckDefenses();

@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4f1 완료, 다음 CA-4f2
+﻿상태: 진행 중 — CA-4f1(ce0432b5)·CA-4f2 완료, 다음 CA-4f3
 
 # CA-4f/4g 독립 조각과 P=0 게시 결정
 
@@ -43,6 +43,15 @@
 - Static 동등성 비교(상위 CA-7a: 같은 평면·요청 pose·연속 절단, 연결 성분 정규화)에서 작은 조각 A 합침 차이를 보고한다.
 - 기본값 전환(`-ma-indep`·`-ma-nested`·owner)은 CA-7b에서 한다.
 
+## CA-4f2 구현 근거
+
+- `PrepareOwnership`은 B가 남은 계획의 독립 성분을 A/B 뒤로 배정하고 triangle-side·loop-side 표에 반영한다. 부분 제거의 Missing 재시도와 P=0 거절은 유지한다.
+- `PrepareIndependentState`는 요청 `JointsAtCut`을 복사하고 모든 joint를 Frozen, `AnimFollow=false`, 부착 노드 없음, 빈 remain-length로 준비한다. `FinishCutResult`는 압축 성공 뒤 숨긴 owner에 독립 조각 ID를 발급한다.
+- `BuildBodyKinds`·`ValidateBodyPlan`은 A/B/독립 순서와 결정 7의 불변식을 계산한다. 독립 body가 있는 요청만 종류 표로 분기하며 독립 0개와 `-ma-indep 0`은 기존 경로를 쓴다. detach record는 B만 대상이다.
+- `FinishCutResult`는 `MAINDEP bodies=<n> kinds=[...] tris=[b:count..]` 뒤 `RejectCutResult`의 `indep publish pending`으로 정리한다. mask·break 제출과 실제 게시는 하지 않는다. 굽기·물리 등록은 CA-4f3이다.
+- CPU: 각 테스트 헤더의 C++14 명령으로 `ComponentOwnershipTests`(종류 표·불변식 12검사 추가), `AnchorClassifyTests`, `PostCutGraphTests` PASS. 출력은 각각 `%TEMP%/CA4c2CPU/`, `%TEMP%/CA4bCPU/`, `%TEMP%/CA4aCPU/`이며 빌드·실행 실측은 약 7.6초·4.9초·4.8초다. MSBuild와 GPU·셀 03 실행 검증은 미수행이다.
+- diff 검토: 독립 후보 0개이면 상태 확장·종류 표 생성·추가 게시 경로를 건너뛰고 기존 nested break 불변식을 쓴다. `RequestBody`의 P=0 및 기존 거절, `ComponentOwnership::Build`의 `IndepAsA` 표 생성은 변경하지 않았다. 실행 로그의 byte 동일성은 미측정이다.
+
 ## CA-4f1 측정
 
 `-ma-indep 1`(+owner·nested) CutAnywhere 21칸 로그의 `MAOWN indep=` 25줄(연속 절단 포함) 측정이다. 결과는 nested와 동일하다(진단만).
@@ -52,3 +61,10 @@
 - 가설 확인: Xbot의 잔존 shell은 패치 노드가 없어 mask 대상이 아니므로 독립 후보에서 빠지고 source에 남는다. 가설이 맞다.
 - `-ma-indep 1`만 주고 owner를 끄면 요청마다 `MAINDEP ignored reason=comp-owner-off`가 정확히 한 줄 나온다(21요청 21줄).
 - Xbot 03: indep=6, CesiumMan 03: indep=0, CesiumMan 04: indep=1(성분 1: 패치 276, 원본 2655).
+
+## CA-4f2 측정 (2026-12-01, %TEMP%\CA4f2-Verify-20261201-220956)
+
+- Release 빌드 61초(Opus 직접, Codex 샌드박스가 PowerShell 거부). 회귀 8/8 PASS.
+- CutAnywhere owner·nested: CA-4f1과 id·class·outcome·reason·attempt·uncapped·SKINSTALE 동일(14/2/4).
+- indep(+nested): PASS 5·FAIL 3·REJECTED 12·CRASH 0. 바뀐 칸은 모두 `indep publish pending` 거절이다: Xbot 01~08 전부(Xbot은 패치 성분 독립 조각이 항상 생김), CesiumMan 07/08 연속(앞 요청이 거절되어 이후 요청 장면이 달라짐), CesiumMan 10 주입2 재시도. 추가 FAIL 1은 CesiumMan 10(게시 기대). CesiumMan 03은 독립 0개라 그대로 게시. 예: `MAINDEP bodies=3 kinds=[A B Independent] tris=[0:262 1:187 2:45]`.
+- 리뷰 nit(ComponentOwnership.h `<cstddef>`·`std::size_t`)는 CA-4f3에서 반영.

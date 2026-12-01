@@ -10,6 +10,11 @@
 namespace ComponentOwnership
 {
 constexpr uint32_t MinIndependentTriangles = 16;
+enum class BodyKind { A, B, Independent };
+// A와 break를 가진 B 뒤에 독립 슬롯을 붙인다.
+std::vector<BodyKind> BuildBodyKinds(uint32_t breaks, uint32_t independent);
+// 종류별 수와 실제 break·body 수가 결정 7을 만족하는지 검사한다.
+bool ValidateBodyPlan(const std::vector<BodyKind>& kinds, size_t breaks, size_t bodies);
 struct Cut
 {
     uint32_t P = UINT32_MAX, ParentP = UINT32_MAX; // ParentP는 가장 가까운 후보 P, 없으면 MAX이다.
