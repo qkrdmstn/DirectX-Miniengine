@@ -119,7 +119,7 @@
 | CA-4a | 완료 `94e11564`: PostCutGraph·MACUTG 진단만(공면 변·kind 2 보완), CPU 3종·Release·회귀 8/8·All 31/12/0 검증 |
 | CA-4b | 완료(base `94e11564`): `AnchorClassify`·`MAANCH` 진단만(dedup·nested). B_i는 P 교점을 감싼 cap loop의 자식 쪽 성분, 가장 깊은 P 우선. 모든 root anchor 성분을 B에서 제외하며 면적 최대만 A, 나머지는 독립. 자식 joint anchor·최상위 P·자식 anchor 누락 제외는 `legacyB=/legacyExcludedP=` 비교 전용. 모델 소유 캐시로 주소 재사용 방지. CPU 4종·회귀 8/8·variety 43요청 diff 0 재검증 완료(Evidence) |
 | CA-4c | 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` — 결정 [CutAnyDirectionOwnership.md](CutAnyDirectionOwnership.md)(4c1~4c4) |
-| CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` |
+| CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` — 결정 [CutAnyDirectionNested.md](CutAnyDirectionNested.md) |
 | CA-4e | 최종 group/attachment·Frozen: `BuildCutBodyGroups`·`BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord` |
 | CA-4f | 독립 조각 준비(굽기·충돌) |
 | CA-4g | 게시 통합(mask 1회·P=0 경로·최종 집합 적용) |
