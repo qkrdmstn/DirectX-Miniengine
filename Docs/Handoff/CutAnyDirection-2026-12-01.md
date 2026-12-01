@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4c 완료(d14a5b18), CA-4d1 Codex 구현 중(2026-12-01 13:5x 시작, 미커밋)
+﻿상태: 진행 중 — CA-4c 완료(d14a5b18), CA-4d1 구현 완료·미커밋, Sonnet 리뷰 중(2026-12-01 14:0x)
 
 # CA(어떤 방향 절단 게시) 인계 — 2026-12-01 14:20
 
@@ -20,9 +20,9 @@ CA-4c3d 검증(%TEMP%\CA4c3d-Verify-20261201-133717): 회귀 8/8 PASS. CutAnywhe
 
 ## 진행 중: CA-4d1
 
-- Codex job `task-mx47z1xg-o33nz2`(이 계정의 Codex 세션). 프롬프트 원문: `%TEMP%\ca4d1-prompt.txt`.
-- 내용: 중첩 P 경계 분할 물리 계획 순수 함수 + CPU 테스트. 엔진 연결은 CA-4d2. 300줄 이내, 새 파일 UTF-8 BOM.
-- 다른 계정에서는 이 job 결과를 볼 수 없다. 작업 트리에 미커밋 변경이 있으면 그것이 CA-4d1 결과다. `git status`로 확인하고, 새 Codex 실행으로 리뷰(기준: Nested.md CA-4d1 행과 물리 분리 계약)를 한 뒤 CPU 테스트·Release 빌드를 확인하고 로컬 커밋한다. 변경이 없거나 반쯤 되어 있으면 프롬프트 파일로 다시 시킨다.
+- Codex가 구현을 마친 직후 한도 소진(해제 14:28)으로 job이 끝났다. 결과는 미커밋 작업 트리에 있다: 새 `Scene/BoundaryBreakPlan.h/.cpp`(129줄), `Scene/tests/BoundaryBreakTests.cpp`(112줄, 파일 머리에 빌드 명령), vcxproj/filters 등록, CodeMap·Nested.md·README 상태 갱신.
+- 확인됨: CPU 테스트 Debug/Release 71 checks PASS, Release ModelViewer 링크 성공(`%TEMP%\CA4d1\Output`). 엔진 연결이 없어 회귀 8종은 영향 없음(CA-4d2에서 돌린다).
+- 남은 일: 리뷰(기준: Nested.md 물리 분리 계약·CA-4d1 행) 반영 → 로컬 커밋 `... (CA-4d1)`. 이 세션에서 Sonnet 리뷰를 시작했다. 커밋이 없으면 새 계정에서 새 Codex 리뷰부터 다시 한다. 원래 구현 프롬프트는 `%TEMP%\ca4d1-prompt.txt`.
 
 ## 다음 단계
 
