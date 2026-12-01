@@ -1669,6 +1669,9 @@ namespace Viewer
             scalar(record.Owner);
             scalar(record.SourceModel.lock().get());
             scalar(record.RootNode);
+            // 기존 dedup 바이트열은 유지하고 중첩 기록의 추가 제외 P만 함께 비교한다.
+            if (record.OwnP != UINT32_MAX)
+                scalar(record.OwnP);
             joints(record.Palette);
             joints(record.AnimPalette);
             array(record.Nodes);
@@ -3597,6 +3600,8 @@ namespace Viewer
                     // 기존 snapshot의 공통 pose를 복사하고 몸체별 부착·Frozen·추종만 다시 만든다.
                     auto plan = std::make_unique<NestedRequestPlan>();
                     plan->Bodies = std::move(bodies);
+                    for (const auto& crossing : nestedSnapshots)
+                        plan->DetachRoots.push_back(crossing.ChildNodeId);
                     const auto& groups = plan->Bodies.Groups;
                     const size_t count = groups.AttachNodes.size();
                     plan->Attachments.resize(count);
@@ -4970,6 +4975,27 @@ namespace Viewer
             }), m_DetachHistory.end());
     }
 
+    // 별도 중첩 계획의 자식 root마다 같은 요청 시점 snapshot을 복사해 게시 후보를 만든다.
+    std::vector<SkeletalPatchCopy::DetachRecord> SkeletalPatchCopy::BuildNestedDetachRecords() const
+    {
+        // 미완성 계획과 요청 snapshot이 없는 경우에는 게시 후보를 만들지 않는다.
+        if (!m_NestedPlan || !m_NestedPlan->Bodies.NestedBodies
+            || m_NestedPlan->DetachRoots.size() != m_NestedPlan->Bodies.Roots.size()
+            || m_PendingDetach.RootNode == UINT32_MAX)
+            return {};
+
+        // P 순서는 유지하되 P 자체가 아닌 선택 자식을 history subtree의 root로 쓴다.
+        std::vector<DetachRecord> records;
+        for (size_t i = 0; i < m_NestedPlan->DetachRoots.size(); ++i)
+        {
+            auto record = m_PendingDetach;
+            record.RootNode = m_NestedPlan->DetachRoots[i];
+            record.OwnP = m_NestedPlan->Bodies.Roots[i];
+            records.push_back(std::move(record));
+        }
+        return records;
+    }
+
     // 성공한 단일·다중 게시에서 이전 이력을 새 조각에 적용하고 이번 root별 이력을 추가한다.
     void SkeletalPatchCopy::PublishDetachRecord(const Scene& scene, GameObject& owner, const MeshComponent& source,
         const MeshComponent* newA, const std::vector<ComponentId>& newPieces, uint64_t request)
@@ -5035,12 +5061,9 @@ namespace Viewer
             return;
         const auto& parents = owner.GetModelInstance()->GetPoseParents();
 
-        // NodeId의 부모 체인으로 이번 분리 subtree 소속을 판정한다.
-        const auto inside = [&parents, &record](uint32_t node)
-        {
-            // 선택기와 같은 부모 체인 탐색으로 subtree 소속을 판정한다.
-            return IsInJointSubtree(parents, record.RootNode, node);
-        };
+        // 순수 적용 판정에는 모델 팔레트의 노드 번호만 전달한다.
+        const std::vector<uint32_t> jointNodes(model->m_JointIndices.get(),
+            model->m_JointIndices.get() + model->m_NumJoints);
 
         // 새 A 팔레트는 게시 프레임 입력으로 한 번 만들어 슬롯 진단의 기준으로 쓴다.
         std::vector<Joint> aPalette;
@@ -5052,31 +5075,31 @@ namespace Viewer
         for (const auto& component : owner.GetMeshComponents())
         {
             if ((targets && std::find(targets->begin(), targets->end(), component->GetId()) == targets->end())
-                || !component->HasSkinnedPatch() || component->GetGeometry()->GetSource() != model
-                || component->PatchSkin->Snapshot.SourceFrozen || inside(component->PatchSkin->Snapshot.AttachNode))
+                || !component->HasSkinnedPatch() || component->GetGeometry()->GetSource() != model)
                 continue;
+            const auto& current = component->PatchSkin->Snapshot;
+            const auto added = SelectDetachJointSlots(parents, jointNodes, current.Frozen,
+                current.AttachNode, record.RootNode, current.SourceFrozen, true, record.OwnP);
+            if (added.empty())
+                continue;
+
+            // 추가 슬롯이 있는 패치만 복사하고 요청 시점의 부착 좌표로 변환한다.
             auto snapshot = component->PatchSkin->Snapshot;
             const size_t count = snapshot.JointsAtCut.size();
             const Math::Matrix4 inverseDelta = Math::Invert(record.Nodes[snapshot.AttachNode] * Math::Invert(snapshot.AttachAtCut));
             Math::Matrix4 correction(Math::kIdentity);
             if (snapshot.AnimFollow)
                 correction = record.Nodes[snapshot.AttachNode] * Math::Invert(record.AnimNodes[snapshot.AttachNode]);
-            std::vector<size_t> added;
 
             // K는 배열 밖에 있으므로 모델 팔레트 슬롯만 판정하고 기존 고정 값은 보존한다.
-            for (size_t k = 0; k < count; ++k)
+            for (size_t k : added)
             {
-                if (snapshot.Frozen[k] || !inside(model->m_JointIndices[k]))
-                    continue;
                 snapshot.Frozen[k] = 1;
                 snapshot.JointsAtCut[k].posXform = inverseDelta * record.Palette[k].posXform;
                 snapshot.JointsAtCut[k].nrmXform = Math::InverseTranspose(snapshot.JointsAtCut[k].posXform.Get3x3());
                 if (snapshot.AnimFollow)
                     snapshot.AnimOffset[k] = Math::Invert(correction * record.AnimPalette[k].posXform) * record.Palette[k].posXform;
-                added.push_back(k);
             }
-            if (added.empty())
-                continue;
 
             // ByteAddressBuffer의 ComPtr 복사는 기존 VB를 공유하며 GPU 버퍼를 생성하지 않는다.
             auto publication = std::make_shared<PatchSkinPublication>(*component->PatchSkin);

@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2 완료
+﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2·CA-4e3 완료, 다음 CA-4e4
 
 # CA-4d/4e 중첩 P 분리 결정
 
@@ -17,6 +17,7 @@
 - groups·Frozen: `BuildCutBodyGroups`는 각 node를 가장 가까운 선택 P에 배정한다. 척추 body는 팔 joints를 Frozen으로, 팔 body는 자기 joints만 live로 둔다. 중복 root·순환·범위 검증은 유지한다.
 - 길이 보정: `m_RemainLengthTables`는 지금처럼 A만 채운다. 척추 body의 팔 경계 보정은 1차 범위 밖이며 Evidence에 한계로 남긴다.
 - detach history: P마다 record 하나(RootNode=P 자식, 요청 snapshot 공유)를 남긴다. 적용 결과는 순서와 무관해야 한다(조상·자손 record를 어떤 순서로 적용해도 같은 Frozen).
+- CA-4e3 적용 보완(Opus 결정): attachment가 RootNode subtree 안이거나 해당 record의 P와 같으면 적용하지 않는다. 나머지는 subtree의 미고정 joint만 Frozen에 더한다. 기존 dedup record는 추가 P 제외 없이 종전 subtree 규칙을 유지한다.
 - 독립 성분은 계속 A에 둔다(CA-4f).
 
 ## 단계 (각 약 300줄; Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋)
@@ -27,7 +28,7 @@
 | CA-4d2 | 구현·리뷰 보완(미커밋): nested 연결·world 배치 경계 검증 | `SkeletalBreakTests` 조상·자손·외부 pin 우회 거절, 기존 단일·형제 결과 동일; 런타임 회귀 8/8 미실행 |
 | CA-4e1 | `BuildCutBodyGroups` nearest-P 배정 | `SkeletalPatchTests` nested 기대 갱신, 깊이 3·입력 순서·중복·순환 |
 | CA-4e2 | 구현(미커밋): owner on·집합 차이가 있을 때 `RequestBody`의 별도 nested 계획·`ChildSide`·요청 pose 상태 생성, 기존 dedup 소비 유지 | CPU Debug/Release 각각 309/309 PASS; GPU·런타임 미실행 |
-| CA-4e3 | P별 detach record와 순서 무관 적용 | 적용 순서·반복·재절단·다른 owner 불변·SKINSTALE |
+| CA-4e3 | 완료: P별 자식 root record 생성 함수(게시 미연결)와 자기 P 제외·순서 무관 적용 | CPU Debug/Release 각각 654 PASS: 6순열·반복·재절단·다른 owner·SourceFrozen·dedup 동등; Release 회귀 8/8, CutAnywhere on·off SKINSTALE 0·07/08 유지; 리뷰 should 2(빌더·실제 재절단 테스트 부재)는 CA-4e4 런타임(셀 03·07/08)으로 확인 |
 | CA-4e4 | 통합: 소유권 body 확장 → nested break 요청 → `ConsumeMultiBreak` 게시 | 아래 완료 조건 |
 
 ## 완료 조건
@@ -62,3 +63,12 @@
 - 기존 dedup 상태, `ComponentOwnership`의 NestedToDedup, break 요청, `PrepareMultiBodies`·`PrepareMultiPublication`·게시 경로는 변경하지 않았다. 별도 계획은 CA-4e4 전까지 소비하지 않으며 준비 실패는 기존 요청의 결과를 바꾸지 않는다.
 - `SkeletalPatchTests` CPU Debug/Release 각각 309/309 PASS. 헤더의 cl 명령으로 실행했으며 산출물은 `%TEMP%/CA4e2/{Debug,Release}`에만 둔다. owner off·집합 동일·중첩 순서·반공간·Frozen·중복·순환·범위를 검사한다. 실제 skin snapshot·AnimFollow·MANEST 로그의 GPU 실행 검증은 미실행이다.
 - 한계: A 이외 길이표는 비어 있다. 척추 body의 팔 경계 보정, nested break·소유권 확장·게시는 후속 단계다. MSBuild 및 런타임 회귀는 실행하지 않았다.
+
+## CA-4e3 구현 근거
+
+- `SelectDetachJointSlots`는 owner/model 일치, SourceFrozen, attachment의 subtree 소속 및 자기 P 제외를 순수 입력으로 판정한다. 기존 Frozen 슬롯은 반환하지 않으므로 기존 snapshot 값은 보존하며, 각 기록의 적용은 Frozen 집합에 슬롯을 더하기만 한다.
+- `ApplyDetachRecord`는 이 helper의 슬롯만 같은 요청 pose로 변환한다. 척추 P5는 자기 기록을 건너뛰고 P13·P37의 자식 subtree만 고정한다. A는 세 subtree를 모두 고정한다. `ApplyRecutDetachHistory`도 같은 적용 함수를 사용한다.
+- `RequestBody`는 `m_NestedPlan.DetachRoots`에 교차 snapshot의 자식을 P 순서대로 저장한다. `BuildNestedDetachRecords`는 P별 자식 RootNode와 OwnP를 지정하고 동일한 `m_PendingDetach` 요청 snapshot 값들을 복사한다(기존 값 소유 구조 유지). 생성 함수는 아직 호출하지 않으며 `PublishDetachRecord`의 dedup 게시·순서·소비 동작은 변경하지 않았다. dedup의 OwnP 기본값은 무효이며 기존 진단 바이트열도 유지한다.
+- 기존 등록 파일인 `SegmentJointSelection.h`와 `Scene/tests/SkeletalPatchTests.cpp`를 확장했다. 신규 파일은 없으므로 vcxproj/filters 등록 추가는 없다. 추가 코드는 C++14 문법이다.
+- 테스트 헤더의 cl 명령으로 CPU Debug/Release 각각 654 PASS. 산출물은 `%TEMP%/CA4e3/{Debug,Release}`에만 둔다. 6순열에서 A·척추·양팔·subtree 내부 부착, 반복 무변경, 재절단의 이력 따라잡기·기존 값 보존, 다른 owner/model 제외, SourceFrozen, 기존 dedup 슬롯 선택 동등을 검사한다.
+- 한계: 실제 게시·GPU 팔레트·SKINSTALE 진단과 런타임은 미실행이다. nested record 소비 전환과 통합 검증은 CA-4e4 범위다. MSBuild와 커밋은 실행하지 않았다.

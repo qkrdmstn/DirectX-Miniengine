@@ -350,10 +350,13 @@ namespace Viewer
             ObjectId Owner = InvalidObjectId;
             std::weak_ptr<const Model> SourceModel;
             uint32_t RootNode = UINT32_MAX;
+            uint32_t OwnP = UINT32_MAX; // nested 자식 root의 P 부착도 제외한다. dedup은 기존 subtree 판정만 쓴다.
             std::vector<Joint> Palette, AnimPalette;
             std::vector<Math::Matrix4> Nodes, AnimNodes;
         };
         DetachRecord m_PendingDetach;
+        // 별도 중첩 계획의 P별 자식 root와 같은 요청 snapshot으로 게시 후보만 만든다.
+        std::vector<DetachRecord> BuildNestedDetachRecords() const;
         std::vector<uint32_t> m_PendingDetachRoots;
         std::vector<DetachRecord> m_DetachHistory;
         // 진단에서 snapshot과 이력의 각 필드를 패딩 없는 바이트열로 읽는다.
@@ -371,6 +374,7 @@ namespace Viewer
         struct NestedRequestPlan
         {
             NestedBodyPlan Bodies;
+            std::vector<uint32_t> DetachRoots; // Bodies.Roots의 P마다 선택된 자식 노드를 보존한다.
             std::vector<NodeAttachment> Attachments;
             std::vector<ComponentId> PieceIds;
             std::vector<PatchSkinSnapshot> SkinSnapshots;

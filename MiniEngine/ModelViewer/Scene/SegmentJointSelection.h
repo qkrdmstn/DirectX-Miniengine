@@ -359,6 +359,25 @@ namespace Viewer
         return false;
     }
 
+    // 부착 subtree와 소유권 정책을 검사해 이번 기록이 새로 고정할 팔레트 슬롯만 반환한다.
+    inline std::vector<size_t> SelectDetachJointSlots(const std::vector<uint32_t>& parents,
+        const std::vector<uint32_t>& joints, const std::vector<uint8_t>& frozen,
+        uint32_t attach, uint32_t root, bool sourceFrozen, bool sameOwnerAndModel,
+        uint32_t ownP = UINT32_MAX)
+    {
+        // subtree 안의 조각은 자기 기록을 건너뛰며 원본 고정 및 다른 owner는 보존한다.
+        if (!sameOwnerAndModel || sourceFrozen || (ownP != UINT32_MAX && attach == ownP)
+            || IsInJointSubtree(parents, root, attach))
+            return {};
+
+        // 기존 고정 값을 덮지 않고 subtree의 아직 살아 있는 슬롯만 집합에 더한다.
+        std::vector<size_t> slots;
+        for (size_t k = 0; k < frozen.size() && k < joints.size(); ++k)
+            if (!frozen[k] && IsInJointSubtree(parents, root, joints[k]))
+                slots.push_back(k);
+        return slots;
+    }
+
     // 유한 사각형·분리·제외 집합을 검사하고 MA 진단 옵션에서만 중첩 P를 보존한다.
     inline std::vector<CrossingJoint> SelectCrossingJoints(const std::vector<uint32_t>& parents,
         const std::vector<Math::Vector3>& positions, const std::vector<std::vector<uint32_t>>& palettes,

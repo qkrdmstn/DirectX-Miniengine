@@ -622,6 +622,109 @@ static void CheckTriangleMaskCompaction()
 }
 
 // GPU 없이 선택 제약·패치 참조 계산·압축 IB의 합성 사례를 실행한다.
+// 중첩 자식 root와 자기 P 제외가 적용 순서·반복·재절단에도 같은 고정 집합을 만드는지 검사한다.
+static void CheckNestedDetachHistory()
+{
+    // P5→6 아래에 P13→14 및 P37→38을 두고 팔레트 순서와 중복도 검사한다.
+    std::vector<uint32_t> parents(40, UINT32_MAX);
+    parents[5] = 0;
+    parents[6] = 5;
+    parents[7] = 6;
+    parents[13] = parents[37] = 7;
+    parents[14] = 13;
+    parents[15] = 14;
+    parents[38] = 37;
+    parents[39] = 38;
+    const std::vector<uint32_t> joints = {0, 5, 6, 7, 13, 14, 15, 37, 38, 39, 14};
+    const std::vector<uint32_t> roots = {6, 14, 38}, ownP = {5, 13, 37};
+    const std::vector<uint32_t> attachments = {0, 5, 13, 37, 6, 15, 39};
+    const std::vector<std::vector<uint8_t>> expected = {
+        {0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+        {0, 0, 0, 0, 0, 1, 1, 0, 1, 1, 1},
+        {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0},
+        {0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 1}};
+
+    // 실제 호출자처럼 반환 슬롯만 고정하며 값은 같은 요청 snapshot의 표식으로 채운다.
+    const auto apply = [&](std::vector<uint8_t>& frozen, std::vector<int>& values,
+        uint32_t attach, size_t record, bool sourceFrozen = false, bool sameOwnerAndModel = true)
+    {
+        // 기존 고정 값은 건드리지 않고 새 슬롯에만 동일 요청 값을 복사한다.
+        const auto slots = Viewer::SelectDetachJointSlots(parents, joints, frozen, attach,
+            roots[record], sourceFrozen, sameOwnerAndModel, ownP[record]);
+        for (size_t k : slots)
+        {
+            frozen[k] = 1;
+            values[k] = int(k + 100);
+        }
+        return slots.size();
+    };
+
+    // 여섯 순열에서 A·척추·양팔 및 subtree 내부 attachment를 두 번씩 적용한다.
+    std::vector<size_t> order = {0, 1, 2};
+    do
+    {
+        for (size_t piece = 0; piece < attachments.size(); ++piece)
+        {
+            std::vector<uint8_t> frozen(joints.size(), 0);
+            std::vector<int> values(joints.size(), -1);
+            for (size_t record : order)
+                apply(frozen, values, attachments[piece], record);
+            const size_t expectedPiece = piece < 4 ? piece : piece - 3;
+            Check(frozen == expected[expectedPiece], "nested history order independent Frozen");
+            const auto before = values;
+            for (size_t record : order)
+                Check(apply(frozen, values, attachments[piece], record) == 0, "repeated history adds no slots");
+            Check(values == before && frozen == expected[expectedPiece], "repeat preserves snapshot values");
+
+            // 재절단은 부모의 고정 배열과 값을 복사한 뒤 이력을 다시 따라잡는다.
+            auto recutFrozen = frozen;
+            auto recutValues = values;
+            recutFrozen[0] = 1;
+            recutValues[0] = 42;
+            for (size_t record : order)
+                apply(recutFrozen, recutValues, attachments[piece], record);
+            Check(recutValues[0] == 42 && std::equal(values.begin() + 1, values.end(), recutValues.begin() + 1),
+                "recut preserves existing Frozen values");
+            Check(std::equal(frozen.begin() + 1, frozen.end(), recutFrozen.begin() + 1), "recut Frozen idempotent");
+        }
+    } while (std::next_permutation(order.begin(), order.end()));
+
+    // 일부 이력만 있던 기존 패치도 나머지 기록을 따라잡으며 원본 고정·다른 owner는 제외한다.
+    std::vector<uint8_t> frozen(joints.size(), 0);
+    std::vector<int> values(joints.size(), -1);
+    apply(frozen, values, 0, 1);
+    values[5] = 77;
+    for (size_t record : order)
+        apply(frozen, values, 0, record);
+    Check(frozen == expected[0] && values[5] == 77, "recut catches missing history without overwriting Frozen");
+    for (bool sourceFrozen : {false, true})
+    {
+        std::vector<uint8_t> excluded(joints.size(), 0);
+        auto untouched = values;
+        for (size_t record : order)
+            Check(apply(excluded, untouched, 0, record, sourceFrozen, sourceFrozen) == 0,
+                "other owner or SourceFrozen excluded");
+        Check(untouched == values && excluded == std::vector<uint8_t>(joints.size(), 0), "excluded patch unchanged");
+    }
+
+    // dedup은 OwnP를 생략하여 기존 subtree 판정과 슬롯별로 완전히 같은 결과를 낸다.
+    for (uint32_t root : ownP)
+        for (uint32_t attach : attachments)
+            for (bool sourceFrozen : {false, true})
+            {
+                std::vector<uint8_t> previous(joints.size(), 0);
+                previous[5] = 1;
+                std::vector<size_t> legacy;
+                for (size_t k = 0; k < joints.size(); ++k)
+                    if (!sourceFrozen && !Viewer::IsInJointSubtree(parents, root, attach)
+                        && !previous[k] && Viewer::IsInJointSubtree(parents, root, joints[k]))
+                        legacy.push_back(k);
+                Check(Viewer::SelectDetachJointSlots(parents, joints, previous, attach, root, sourceFrozen, true) == legacy,
+                    "dedup application byte-identical slot selection");
+            }
+}
+
+// 순수 CPU 선택·패치 계약 검사를 실행하고 총 판정 수를 보고한다.
 int main()
 {
     // 압축 IB의 원본 형식·순서·실패 보존 계약을 검사한다.
@@ -636,6 +739,7 @@ int main()
     CheckLegacyMAComparison();
     CheckCutBodyGroups();
     CheckNestedBodyPlan();
+    CheckNestedDetachHistory();
 
     // 중복 팔레트·동점·서로 다른 mesh 시작 위치를 GPU 정수 규칙으로 검사한다.
     {
