@@ -363,5 +363,8 @@
     <ClCompile Include="Scene\AnchorClassify.cpp" />
     <ClInclude Include="Scene\AnchorClassify.h" />
     <None Include="Scene\tests\AnchorClassifyTests.cpp" />
+    <ClCompile Include="Scene\ComponentOwnership.cpp" />
+    <ClInclude Include="Scene\ComponentOwnership.h" />
+    <None Include="Scene\tests\ComponentOwnershipTests.cpp" />
   </ItemGroup>
 </Project>

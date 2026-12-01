@@ -211,3 +211,15 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
   - Xbot: `MAOWN stored valid=1 fallback=none comps=100 A=48 dedupB=1 nestedB=3 indep=98 notSeparated=[]`
 - `-ma-comp-owner 1`만 켠 실행(`-ma-comp-extract` 없음): 실행당 `MAOWN ignored reason=comp-extract-off` 정확히 1줄(CesiumMan·Xbot 각 1).
 - 산출물: %TEMP%\CA4c1-Verify-20261201-103844.
+
+## CA-4c2 소유권 순수 함수 (2026-12-01)
+
+- 빌드: `MSBuild ModelViewer.slnx /m /p:Configuration=Release /p:Platform=Windows` 오류 0(39.5초, 경고 17), Debug 미수행.
+- CPU: ComponentOwnershipTests·AnchorClassifyTests·PostCutGraphTests 모두 PASS(파일 헤더 cl 명령, exe/obj 삭제).
+- 회귀: `-debug 1` 8/8 PASS(옵션 꺼짐).
+- variety(`-cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1`): 43요청 PASS 31 / REJECTED 12 / CRASH 0, CA-4c1 결과와 앞 8열(id~reason) diff 0, D3D12 ERROR 로그 0. `MAOWN stored` 37줄 전부 valid=1, valid=0은 0줄.
+- 셀 03(진단 끔, 두 모델) PASS. `-ma-loop-diag 1` 추가 시 CA-4c1과 같은 MAOWN 줄:
+  - CesiumMan: `MAOWN stored valid=1 fallback=none comps=4 A=3 dedupB=0 nestedB=2 indep=3 notSeparated=[P3]` / `MAOWN why P=3 loops=[0:0:3] rootAnchorComps=[0,3]`
+  - Xbot: `MAOWN stored valid=1 fallback=none comps=100 A=48 dedupB=1 nestedB=3 indep=98 notSeparated=[]`
+- 순수 함수(ComponentOwnership)는 아직 게시 경로에서 호출되지 않아 동작 변화 없음. 저장 경로 수정은 SkeletalPatchCopy.cpp.
+- 산출물: %TEMP%\CA4c2-Verify-20261201-111355.

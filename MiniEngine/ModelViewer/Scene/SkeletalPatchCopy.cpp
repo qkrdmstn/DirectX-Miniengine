@@ -6737,14 +6737,14 @@ namespace Viewer
                     else nested.push_back({ m_NestedCuts[i].first, m_NestedCuts[i].second });
                 }
 
-                // 두 후보 집합은 한 번만 분류하고 기존 진단도 같은 결과를 쓴다.
+                // owner는 진단 옵션과 무관하게 양쪽 후보의 소유권 입력을 수집하고 기존 로그 조건을 유지한다.
                 const auto& anchorModel = *m_Job.m_Input->GetSource();
                 std::string dedupFailure, nestedFailure;
                 const bool dedupValid = ComputeAnchorSet(m_Retry.Index, m_Retry.Attempt, "dedup", anchorModel, m_Job.m_Parents,
-                    m_SkinPatch->GraphTriangles, graph, dedup, loopEdges, true, diagnostics, ownership && diagnostics,
+                    m_SkinPatch->GraphTriangles, graph, dedup, loopEdges, true, diagnostics, ownership,
                     input.Dedup, ownership ? &dedupFailure : nullptr);
                 const bool nestedValid = ComputeAnchorSet(m_Retry.Index, m_Retry.Attempt, "nested", anchorModel, m_Job.m_Parents,
-                    m_SkinPatch->GraphTriangles, graph, nested, loopEdges, !nested.empty(), diagnostics, false,
+                    m_SkinPatch->GraphTriangles, graph, nested, loopEdges, !nested.empty(), diagnostics, ownership,
                     input.Nested, ownership ? &nestedFailure : nullptr);
 
                 // 모호하거나 미해결인 그래프와 분류 실패만 후속 단계의 폴백 사유로 보존한다.

@@ -1,0 +1,290 @@
+﻿// Developer Command Prompt, repository root; mkdir %TEMP%\CA4c2CPU
+// cl /nologo /EHsc /std:c++14 /utf-8 /W4 /O2 /Fo:%TEMP%\CA4c2CPU\ /Fe:%TEMP%\CA4c2CPU\ComponentOwnershipTests.exe MiniEngine\ModelViewer\Scene\tests\ComponentOwnershipTests.cpp MiniEngine\ModelViewer\Scene\ComponentOwnership.cpp MiniEngine\ModelViewer\Scene\AnchorClassify.cpp
+#include "../ComponentOwnership.h"
+#include "../AnchorClassify.h"
+#include <limits>
+#include <cstdio>
+#include <stdexcept>
+#include <utility>
+
+// Release에서도 실패를 검사하고 실패한 검사 번호를 남긴다.
+static void Check(bool value)
+{
+    // 검사 번호를 증가시키고 실패를 종료 코드로 전달한다.
+    static unsigned count = 0;
+    ++count;
+    if (!value)
+    {
+        std::printf("failed check %u\n", count);
+        throw std::runtime_error("ComponentOwnershipTests failed");
+    }
+}
+
+// 겹친 셸과 독립 성분, 비-P loop를 갖는 작은 순수 입력을 만든다.
+static ComponentOwnership::Input MakeInput()
+{
+    // 성분 1과 2는 같은 P의 두 셸이며 3은 독립 성분이다.
+    ComponentOwnership::Input in;
+    in.GraphValid = true;
+    in.A = 0;
+    in.RootAnchorComps = { 0, 3 };
+    in.Area = { 10, 2, 1, 1 };
+    in.Comp = { 0, UINT32_MAX, 1, 2, 3, 1 };
+    in.LoopComp = { { 10, { 0, 1 } }, { 11, { 2, 0 } }, { 90, { 2, 3 } }, { 91, { 0, 3 } } };
+    in.Cuts = { { 3, UINT32_MAX, { { 10, 1, 0 }, { 11, 2, 0 } } } };
+    in.DedupP = { 3 };
+    return in;
+}
+
+// 실패한 입력의 모든 출력이 비어 있고 정확한 사유가 남는지 검사한다.
+static void CheckFailure(const ComponentOwnership::Input& in, const char* reason)
+{
+    // 부분 계산된 보조 표까지 외부에 노출되지 않는지 확인한다.
+    const auto r = ComponentOwnership::Build(in);
+    Check(!r.Valid && r.Fallback == reason && r.ComponentBody.empty() && r.NodeBody.empty()
+        && r.LoopBody.empty() && r.IndepAsA.empty() && r.NotSeparated.empty() && r.NestedToDedup.empty());
+}
+
+// 순수 변환이 원본 오프셋, side 순서와 cap의 빈 칸을 보존하는지 검사한다.
+static void CheckConversions()
+{
+    // N=3 뒤의 패치 두 개를 서로 다른 양쪽 몸체와 제거된 side로 구분한다.
+    const auto sides = ComponentOwnership::ToTriangleSideBody({ 9, 8, 7, 1, 0, UINT32_MAX, 2 }, 3, 2);
+    Check((sides == std::vector<std::array<uint32_t, 2>>{ { 1, 0 }, { UINT32_MAX, 2 } }));
+    Check(ComponentOwnership::ToTriangleSideBody({ 9 }, 1, 0).empty());
+    bool rejected = false;
+    try { ComponentOwnership::ToTriangleSideBody({ 0, 1 }, 3, 0); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Check(rejected);
+    rejected = false;
+    try { ComponentOwnership::ToTriangleSideBody({ 0, 1, 2 }, 0, 1); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Check(rejected);
+
+    // leader 자체를 행 번호로 쓰며 비-P와 같은 몸체 loop도 원래 값으로 남긴다.
+    const auto table = ComponentOwnership::ToLoopSideBody({ { 2, { 1, 0 } }, { 5, { 2, 2 } } });
+    Check(table.size() == 6 && table[2] == sides[0]);
+    Check((table[0] == std::array<uint32_t, 2>{ UINT32_MAX, UINT32_MAX } && table[4] == table[0]));
+    Check((table[5] == std::array<uint32_t, 2>{ 2, 2 }));
+    Check(ComponentOwnership::ToLoopSideBody({ }).size() == 1);
+    rejected = false;
+    try { ComponentOwnership::ToLoopSideBody({ { UINT32_MAX, { 0, 1 } } }); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Check(rejected);
+}
+
+// D3D 의존 private OwnershipInput의 필드만 같은 실제 순수 타입으로 재현한다.
+struct StoredInput
+{
+    PostCutGraph::Result Graph;
+    std::vector<PostCutGraph::Triangle> GraphTriangles;
+    std::vector<AnchorClassify::Cut> DedupCuts, NestedCuts;
+    AnchorClassify::Result Dedup, Nested;
+    bool Valid = false;
+    std::string Fallback;
+};
+
+// 저장된 분류 자료만 읽어 알려진 두 후보의 순수 소유권 입력을 만든다.
+static ComponentOwnership::Input FromStored(const StoredInput& stored)
+{
+    // 면적은 별도 캐시에서 공급하고 그래프와 anchor는 요청 보관 값에서 복사한다.
+    ComponentOwnership::Input in;
+    in.GraphValid = stored.Valid;
+    in.Comp = stored.Graph.Comp;
+    in.LoopComp = stored.Graph.LoopComp;
+    in.A = stored.Dedup.A;
+    in.RootAnchorComps.insert(stored.Dedup.RootAnchorComps.begin(), stored.Dedup.RootAnchorComps.end());
+    in.Area = { 10, 2, 1 };
+    in.Cuts = { { 0, UINT32_MAX, {} }, { 1, 0, {} } };
+    in.DedupP = { 0 };
+
+    // dedup과 nested 양쪽의 감싼 loop가 없으면 해당 후보의 주장은 만들어지지 않는다.
+    for (const auto* result : { &stored.Dedup, &stored.Nested })
+        for (const auto& loop : result->EnclosingLoops)
+            in.Cuts.at(loop[0]).Loops.push_back({ loop[1], loop[2], loop[3] });
+    return in;
+}
+
+// 진단과 Quiet에 관계없이 실제 분류 결과로 Build에 필요한 저장 자료를 검증한다.
+static void CheckStoredInput()
+{
+    // 떨어진 두 loop로 dedup 자식과 nested 자식의 성분을 각각 주장한다.
+    StoredInput stored;
+    stored.Graph.Comp = { 0, 1, 2 };
+    stored.Graph.CompSize = { 1, 1, 1 };
+    stored.Graph.LoopComp = { { 10, { 0, 1 } }, { 12, { 1, 2 } } };
+    stored.GraphTriangles.resize(3);
+    stored.DedupCuts = { { 0, 1, true, { 0, 0 }, 1 } };
+    stored.NestedCuts = { { 1, 2, true, { 4, 0 }, 1 } };
+    const AnchorClassify::Cache cache = { { 0, 1, 2 }, { 10, 2, 1 } };
+    const std::vector<uint32_t> parents = { UINT32_MAX, 0, 1 };
+    const AnchorClassify::LoopEdges loops = {
+        { 10, { { -1, -1, 1, -1 }, { 1, -1, 1, 1 }, { 1, 1, -1, 1 }, { -1, 1, -1, -1 } } },
+        { 12, { { 3, -1, 5, -1 }, { 5, -1, 5, 1 }, { 5, 1, 3, 1 }, { 3, 1, 3, -1 } } } };
+
+    // 두 집합 모두 수집을 켜고 로그용 기본 분류 문자열은 그대로인지 확인한다.
+    for (const bool quiet : { false, true })
+        for (const bool diag : { false, true })
+        {
+            const bool ownership = true;
+            const bool diagnostics = diag && !quiet;
+            stored.Dedup = AnchorClassify::Classify(cache, parents, stored.GraphTriangles,
+                stored.Graph, stored.DedupCuts, loops, ownership);
+            stored.Nested = AnchorClassify::Classify(cache, parents, stored.GraphTriangles,
+                stored.Graph, stored.NestedCuts, loops, ownership);
+            stored.Valid = true;
+            const auto r = ComponentOwnership::Build(FromStored(stored));
+            Check(r.Valid && r.ComponentBody == std::vector<uint32_t>({ 0, 1, 1 }));
+            Check(stored.Nested.RootAnchorComps == stored.Dedup.RootAnchorComps);
+            if (diagnostics)
+                Check(AnchorClassify::Format(stored.Nested) == AnchorClassify::Format(
+                    AnchorClassify::Classify(cache, parents, stored.GraphTriangles,
+                        stored.Graph, stored.NestedCuts, loops, false)));
+        }
+
+    // 예전 저장 누락을 재현하면 root 누락은 invalid이고 nested 누락은 몸체 검사를 깨뜨린다.
+    auto missing = stored;
+    missing.Dedup.RootAnchorComps.clear();
+    CheckFailure(FromStored(missing), "invalid-anchor");
+    missing = stored;
+    missing.Nested.EnclosingLoops.clear();
+    Check(ComponentOwnership::Build(FromStored(missing)).ComponentBody != std::vector<uint32_t>({ 0, 1, 1 }));
+}
+
+// 범위를 벗어난 성분과 중복 후보, 비유한 면적은 요청 전체를 거절한다.
+static void CheckDefenses()
+{
+    // loop 성분은 범위 밖 값과 제거 노드 sentinel을 모두 거절한다.
+    for (const uint32_t comp : { 4u, UINT32_MAX })
+    {
+        auto in = MakeInput();
+        in.LoopComp[90][1] = comp;
+        CheckFailure(in, "unresolved-loops");
+    }
+
+    // 중복 P, 중복 dedup P와 후보에 없는 dedup P를 각각 검사한다.
+    auto in = MakeInput();
+    in.Cuts.push_back(in.Cuts[0]);
+    CheckFailure(in, "invalid-p");
+    in = MakeInput();
+    in.DedupP.push_back(3);
+    CheckFailure(in, "invalid-dedup");
+    in.DedupP = { 99 };
+    CheckFailure(in, "invalid-dedup");
+
+    // 노드에 한 번도 나오지 않는 성분과 NaN 및 양음 무한 면적을 검사한다.
+    in = MakeInput();
+    in.Comp[4] = 0;
+    CheckFailure(in, "invalid-graph");
+    for (const double area : { std::numeric_limits<double>::quiet_NaN(),
+        std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity() })
+    {
+        in = MakeInput();
+        in.Area[1] = area;
+        CheckFailure(in, "invalid-area");
+    }
+}
+// 요구된 소유권 규칙과 잘못된 입력의 요청 단위 폴백을 검사한다.
+int main() try
+{
+    // 변환과 저장 입력 및 방어 경계를 먼저 검사한다.
+    CheckConversions();
+    CheckStoredInput();
+    CheckDefenses();
+
+    // 겹친 두 셸은 같은 B이고 비-P loop와 같은 body loop도 양쪽을 남긴다.
+    auto in = MakeInput();
+    auto r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.Fallback.empty());
+    Check(r.ComponentBody == std::vector<uint32_t>({ 0, 1, 1, 0 }));
+    Check(r.NodeBody == std::vector<uint32_t>({ 0, UINT32_MAX, 1, 1, 0, 1 }));
+    Check(r.LoopBody.size() == in.LoopComp.size());
+    Check((r.LoopBody.at(90) == std::array<uint32_t, 2>{ 1, 0 }));
+    Check((r.LoopBody.at(91) == std::array<uint32_t, 2>{ 0, 0 }));
+    Check(r.IndepAsA == std::vector<uint32_t>{ 3 } && r.NotSeparated.empty());
+
+    // 더 깊은 P가 이기며 body 번호는 P 번호나 후보 순서가 아닌 dedup 순서이다.
+    in.Cuts.push_back({ 7, 3, { { 10, 1, 0 } } });
+    in.DedupP = { 7, 3 };
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody == std::vector<uint32_t>({ 0, 1, 2, 0 }));
+    std::swap(in.Cuts[0], in.Cuts[1]);
+    Check(ComponentOwnership::Build(in).ComponentBody == r.ComponentBody);
+
+    // 중간 nested 후보를 거쳐 가장 가까운 dedup 조상의 body로 합친다.
+    in.Cuts.push_back({ 8, 7, {} });
+    in.Cuts.push_back({ 9, 8, { { 10, 1, 0 } } });
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[1] == 1 && r.NestedToDedup.at(9) == 7);
+    Check(r.NestedToDedup.at(8) == 7 && r.NotSeparated == std::vector<uint32_t>({ 7, 8 }));
+
+    // CesiumMan 셀 03: root 성분 0도 P3 자식 쪽이면 B이고 A=3은 절대 B가 아니다.
+    in = MakeInput();
+    in.A = 3;
+    in.LoopComp = { { 0, { 0, 3 } } };
+    in.Cuts = { { 3, UINT32_MAX, { { 0, 0, 3 }, { 0, 3, 0 } } } };
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody == std::vector<uint32_t>({ 1, 0, 0, 0 }));
+    Check(r.IndepAsA == std::vector<uint32_t>({ 1, 2 }) && r.NotSeparated.empty());
+    in.Cuts[0].Loops.erase(in.Cuts[0].Loops.begin());
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.NotSeparated == std::vector<uint32_t>{ 3 } && r.ComponentBody[3] == 0);
+
+    // 같은 성분의 양쪽 loop와 빈 P 집합은 분리를 만들지 않는다.
+    in.LoopComp[0] = { 0, 0 };
+    in.Cuts[0].Loops = { { 0, 0, 0 } };
+    Check(ComponentOwnership::Build(in).NotSeparated == std::vector<uint32_t>{ 3 });
+    in.Cuts.clear();
+    in.DedupP.clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody == std::vector<uint32_t>({ 0, 0, 0, 0 }));
+
+    // 그래프 모호함과 미해결은 결과 표 없이 명시적인 사유로 폴백한다.
+    in = MakeInput();
+    in.AmbiguousLoops.insert(90);
+    r = ComponentOwnership::Build(in);
+    Check(!r.Valid && r.Fallback == "ambiguous-loops" && r.ComponentBody.empty() && r.LoopBody.empty() && r.NodeBody.empty());
+    in.AmbiguousLoops.clear();
+    in.UnresolvedLoops.insert(90);
+    Check(ComponentOwnership::Build(in).Fallback == "unresolved-loops");
+    in.UnresolvedLoops.clear();
+    in.Comp[0] = 4;
+    Check(ComponentOwnership::Build(in).Fallback == "invalid-graph");
+    in = MakeInput();
+    in.GraphValid = false;
+    Check(ComponentOwnership::Build(in).Fallback == "invalid-graph");
+
+    // 무관한 P의 중복 주장, 부모 순환, dedup 조상 부재와 잘못된 loop 입력을 거절한다.
+    in = MakeInput();
+    in.Cuts.push_back({ 7, UINT32_MAX, { { 10, 1, 0 } } });
+    in.DedupP.push_back(7);
+    Check(ComponentOwnership::Build(in).Fallback == "ambiguous-claims");
+    in.Cuts[0].ParentP = 7;
+    in.Cuts[1].ParentP = 3;
+    Check(ComponentOwnership::Build(in).Fallback == "invalid-p-graph");
+    in = MakeInput();
+    in.DedupP.clear();
+    Check(ComponentOwnership::Build(in).Fallback == "unresolved-dedup-ancestor");
+    in = MakeInput();
+    in.Cuts[0].Loops[0][1] = 2;
+    Check(ComponentOwnership::Build(in).Fallback == "invalid-loop-claim");
+    in = MakeInput();
+    in.LoopComp.erase(10);
+    Check(ComponentOwnership::Build(in).Fallback == "unresolved-loops");
+    in = MakeInput();
+    in.Cuts[0].ParentP = 99;
+    Check(ComponentOwnership::Build(in).Fallback == "invalid-p-graph");
+    in = MakeInput();
+    in.Area[1] = -1;
+    Check(ComponentOwnership::Build(in).Fallback == "invalid-area");
+
+    // 모든 검사 성공을 표준 출력과 종료 코드로 알린다.
+    std::puts("ComponentOwnershipTests PASS (shells, deepest, nested, non-P, independent, notSeparated, root-child, A, fallback)");
+    return 0;
+}
+catch (const std::exception& e)
+{
+    // 실패 사유와 비정상 종료 코드를 반환한다.
+    std::puts(e.what());
+    return 1;
+}

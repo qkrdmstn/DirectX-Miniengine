@@ -1,0 +1,157 @@
+﻿#include "ComponentOwnership.h"
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace ComponentOwnership
+{
+// 실패한 요청의 부분 소유권 표가 외부로 나가지 않게 한다.
+static Result Fail(const char* reason)
+{
+    // 기본 invalid 결과에 실패 사유만 담는다.
+    Result r;
+    r.Fallback = reason;
+    return r;
+}
+
+// 계층과 loop 입력을 검증하고 가장 깊은 후보의 성분 소유권을 body 표로 바꾼다.
+Result Build(const Input& in)
+{
+    // 그래프 실패와 모호함은 소유권 계산 전에 요청 전체를 폴백한다.
+    if (!in.GraphValid) return Fail("invalid-graph");
+    if (!in.AmbiguousLoops.empty()) return Fail("ambiguous-loops");
+    if (!in.UnresolvedLoops.empty()) return Fail("unresolved-loops");
+    const size_t count = in.Area.size();
+    if (in.A >= count || !in.RootAnchorComps.count(in.A)) return Fail("invalid-anchor");
+    for (double area : in.Area)
+        if (!std::isfinite(area) || area < 0) return Fail("invalid-area");
+    for (uint32_t comp : in.RootAnchorComps)
+        if (comp >= count) return Fail("invalid-anchor");
+
+    // 활성 노드와 정상 loop의 양쪽 성분 범위를 검사한다.
+    std::vector<bool> present(count, false);
+    for (uint32_t comp : in.Comp)
+    {
+        if (comp == UINT32_MAX) continue;
+        if (comp >= count) return Fail("invalid-graph");
+        present[comp] = true;
+    }
+    if (std::find(present.begin(), present.end(), false) != present.end()) return Fail("invalid-graph");
+    for (const auto& loop : in.LoopComp)
+        for (uint32_t comp : loop.second)
+            if (comp >= count) return Fail("unresolved-loops");
+
+    // 후보 P와 dedup 순서의 body 번호를 유일하게 등록한다.
+    std::map<uint32_t, size_t> indices;
+    std::map<uint32_t, uint32_t> bodies;
+    for (size_t i = 0; i < in.Cuts.size(); ++i)
+        if (in.Cuts[i].P == UINT32_MAX || !indices.emplace(in.Cuts[i].P, i).second)
+            return Fail("invalid-p");
+    for (size_t i = 0; i < in.DedupP.size(); ++i)
+        if (!indices.count(in.DedupP[i]) || !bodies.emplace(in.DedupP[i], uint32_t(i + 1)).second)
+            return Fail("invalid-dedup");
+
+    // 각 P의 전체 조상 경로로 순환을 검사하고 가장 가까운 dedup 조상을 찾는다.
+    Result r;
+    std::vector<std::vector<uint32_t>> paths(in.Cuts.size());
+    std::vector<uint32_t> cutBody(in.Cuts.size());
+    for (size_t i = 0; i < in.Cuts.size(); ++i)
+    {
+        uint32_t p = in.Cuts[i].P, ancestor = UINT32_MAX;
+        auto& path = paths[i];
+        while (p != UINT32_MAX)
+        {
+            const auto at = indices.find(p);
+            if (at == indices.end() || path.size() >= in.Cuts.size()) return Fail("invalid-p-graph");
+            path.push_back(p);
+            if (ancestor == UINT32_MAX && bodies.count(p)) ancestor = p;
+            p = in.Cuts[at->second].ParentP;
+        }
+        if (ancestor == UINT32_MAX) return Fail("unresolved-dedup-ancestor");
+        cutBody[i] = bodies.at(ancestor);
+        if (!bodies.count(in.Cuts[i].P)) r.NestedToDedup[in.Cuts[i].P] = ancestor;
+    }
+
+    // root 성분도 후보에 허용하되 A와 분리되지 않은 loop는 소유하지 않는다.
+    std::vector<size_t> owners(count, in.Cuts.size());
+    for (size_t i = 0; i < in.Cuts.size(); ++i)
+        for (const auto& claim : in.Cuts[i].Loops)
+        {
+            const auto loop = in.LoopComp.find(claim[0]);
+            if (loop == in.LoopComp.end()) return Fail("unresolved-loops");
+            const auto& sides = loop->second;
+            if (!((sides[0] == claim[1] && sides[1] == claim[2])
+                || (sides[1] == claim[1] && sides[0] == claim[2]))) return Fail("invalid-loop-claim");
+            const uint32_t comp = claim[1];
+            if (comp == in.A || comp == claim[2]) continue;
+            const size_t previous = owners[comp];
+            if (previous == in.Cuts.size())
+            {
+                owners[comp] = i;
+                continue;
+            }
+
+            // 조상 관계가 없는 두 P의 주장은 모호하며 자손 P만 기존 소유자를 대체한다.
+            const auto& path = paths[i];
+            const auto& oldPath = paths[previous];
+            if (std::find(path.begin(), path.end(), in.Cuts[previous].P) != path.end()) owners[comp] = i;
+            else if (std::find(oldPath.begin(), oldPath.end(), in.Cuts[i].P) == oldPath.end())
+                return Fail("ambiguous-claims");
+        }
+
+    // 최종 소유 성분이 없는 P를 기록하고 독립 성분을 임시 A body에 둔다.
+    r.ComponentBody.assign(count, 0);
+    std::vector<bool> separated(in.Cuts.size(), false);
+    for (size_t comp = 0; comp < count; ++comp)
+    {
+        const size_t owner = owners[comp];
+        if (owner != in.Cuts.size())
+        {
+            r.ComponentBody[comp] = cutBody[owner];
+            separated[owner] = true;
+        }
+        else if (comp != in.A) r.IndepAsA.push_back(uint32_t(comp));
+    }
+    for (size_t i = 0; i < in.Cuts.size(); ++i)
+        if (!separated[i]) r.NotSeparated.push_back(in.Cuts[i].P);
+
+    // 모든 정상 loop의 양쪽과 그래프 노드 순서의 triangle-side 몸체를 보존한다.
+    for (const auto& loop : in.LoopComp)
+        r.LoopBody[loop.first] = { r.ComponentBody[loop.second[0]], r.ComponentBody[loop.second[1]] };
+    for (uint32_t comp : in.Comp)
+        r.NodeBody.push_back(comp == UINT32_MAX ? UINT32_MAX : r.ComponentBody[comp]);
+    r.Valid = true;
+    return r;
+}
+
+// 원본 노드를 건너뛰고 PostCutGraph의 패치 번호와 side 순서를 그대로 유지한다.
+std::vector<std::array<uint32_t, 2>> ToTriangleSideBody(
+    const std::vector<uint32_t>& nodeBody, uint32_t originalCount, uint32_t patchCount)
+{
+    // 뺄셈 이후 길이를 검사해 범위 초과와 잘못된 노드 수를 거절한다.
+    if (originalCount > nodeBody.size() || (nodeBody.size() - originalCount) / 2 != patchCount
+        || (nodeBody.size() - originalCount) % 2 != 0)
+        throw std::invalid_argument("ownership node count");
+
+    // 제거된 side의 MAX도 바꾸지 않고 연속한 두 노드를 한 행으로 옮긴다.
+    std::vector<std::array<uint32_t, 2>> table(patchCount);
+    for (size_t patch = 0; patch < patchCount; ++patch)
+        table[patch] = { nodeBody[originalCount + 2 * patch], nodeBody[originalCount + 2 * patch + 1] };
+    return table;
+}
+
+// DiagnoseCapLoops와 ClassifyCutBodies가 쓰는 leader별 양쪽 몸체 배열을 만든다.
+std::vector<std::array<uint32_t, 2>> ToLoopSideBody(
+    const std::map<uint32_t, std::array<uint32_t, 2>>& loopBody)
+{
+    // 빈 입력도 기존 cap 표처럼 MAX 한 행을 두고 sentinel leader는 거절한다.
+    if (!loopBody.empty() && loopBody.rbegin()->first == UINT32_MAX)
+        throw std::invalid_argument("ownership loop leader");
+    const size_t count = loopBody.empty() ? 1 : size_t(loopBody.rbegin()->first) + 1;
+    std::vector<std::array<uint32_t, 2>> table(count, { UINT32_MAX, UINT32_MAX });
+
+    // 비-P와 같은 몸체 loop도 drop 값으로 바꾸지 않고 양쪽 귀속을 남긴다.
+    for (const auto& loop : loopBody) table[loop.first] = loop.second;
+    return table;
+}
+}
