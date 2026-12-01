@@ -42,7 +42,8 @@ static void CheckFailure(const ComponentOwnership::Input& in, const char* reason
     // 부분 계산된 보조 표까지 외부에 노출되지 않는지 확인한다.
     const auto r = ComponentOwnership::Build(in);
     Check(!r.Valid && r.Fallback == reason && r.ComponentBody.empty() && r.NodeBody.empty()
-        && r.LoopBody.empty() && r.IndepAsA.empty() && r.NotSeparated.empty() && r.NestedToDedup.empty());
+        && r.LoopBody.empty() && r.IndepAsA.empty() && r.NotSeparated.empty()
+        && r.RemovedDedupP.empty() && r.NestedToDedup.empty());
 }
 
 // 순수 변환이 원본 오프셋, side 순서와 cap의 빈 칸을 보존하는지 검사한다.
@@ -184,6 +185,30 @@ static void CheckDefenses()
         CheckFailure(in, "invalid-area");
     }
 }
+// dedup P의 제거 여부는 직접 주장 대신 nested 병합 뒤의 body 소유권으로 검사한다.
+static void CheckRemovedDedupP()
+{
+    // P7의 직접 주장이 없어도 nested P9가 성분을 소유하면 P7 body는 유지한다.
+    auto in = MakeInput();
+    in.Cuts = { { 7, UINT32_MAX, {} }, { 9, 7, { { 10, 1, 0 } } } };
+    in.DedupP = { 7 };
+    auto r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.NotSeparated == std::vector<uint32_t>{ 7 });
+    Check(r.ComponentBody[1] == 1 && r.NestedToDedup.at(9) == 7 && r.RemovedDedupP.empty());
+
+    // X02처럼 loop가 전혀 없는 다른 dedup P는 빈 body 슬롯만 제거 대상으로 남긴다.
+    in.Cuts.push_back({ 49, UINT32_MAX, {} });
+    in.DedupP.push_back(49);
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.RemovedDedupP == std::vector<uint32_t>{ 49 } && r.ComponentBody[1] == 1);
+
+    // nested 주장까지 없애면 모든 dedup body가 비어 기존 P=0 거절 대상이 된다.
+    in.Cuts[1].Loops.clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.RemovedDedupP == in.DedupP);
+    Check(r.ComponentBody == std::vector<uint32_t>({ 0, 0, 0, 0 }));
+}
+
 // 요구된 소유권 규칙과 잘못된 입력의 요청 단위 폴백을 검사한다.
 int main() try
 {
@@ -191,6 +216,7 @@ int main() try
     CheckConversions();
     CheckStoredInput();
     CheckDefenses();
+    CheckRemovedDedupP();
 
     // 겹친 두 셸은 같은 B이고 비-P loop와 같은 body loop도 양쪽을 남긴다.
     auto in = MakeInput();

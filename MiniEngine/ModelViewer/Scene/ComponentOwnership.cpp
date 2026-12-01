@@ -115,6 +115,12 @@ Result Build(const Input& in)
     for (size_t i = 0; i < in.Cuts.size(); ++i)
         if (!separated[i]) r.NotSeparated.push_back(in.Cuts[i].P);
 
+    // nested 병합이 끝난 body에 성분이 하나도 없을 때만 dedup P를 제거한다.
+    std::vector<bool> bodyOwned(in.DedupP.size() + 1, false);
+    for (uint32_t body : r.ComponentBody) bodyOwned[body] = true;
+    for (size_t i = 0; i < in.DedupP.size(); ++i)
+        if (!bodyOwned[i + 1]) r.RemovedDedupP.push_back(in.DedupP[i]);
+
     // 모든 정상 loop의 양쪽과 그래프 노드 순서의 triangle-side 몸체를 보존한다.
     for (const auto& loop : in.LoopComp)
         r.LoopBody[loop.first] = { r.ComponentBody[loop.second[0]], r.ComponentBody[loop.second[1]] };

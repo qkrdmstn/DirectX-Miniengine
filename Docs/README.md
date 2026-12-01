@@ -14,7 +14,7 @@
 
 | 문서 | 용도 | 상태 |
 | --- | --- | --- |
-| [CodeMap.md](Current/CodeMap.md) | 현재 Scene·GameObject·선택·평면 기하·렌더 흐름 | 완료 — BreakConstraint M1과 master `913031f3` 병합 검증; 다중 Static CutJob·cap 단계 1 기록 유지, cap 결과 불변은 미확인 (2026-10-30); 2026-11-25(base `547587a9`, 미커밋): 두 데모의 절단 시 자동 카메라 초점 제거, 자동 검사 프레이밍 유지 |
+| [CodeMap.md](Current/CodeMap.md) | 현재 Scene·GameObject·선택·평면 기하·렌더 흐름 | 진행 중 — CA-4c3 구현(미커밋, base `bf544aae`); 기존 완료: BreakConstraint M1과 master `913031f3` 병합 검증; 다중 Static CutJob·cap 단계 1 기록 유지, cap 결과 불변은 미확인 (2026-10-30); 2026-11-25(base `547587a9`, 미커밋): 두 데모의 절단 시 자동 카메라 초점 제거, 자동 검사 프레이밍 유지 |
 | [CutPlaneDesign.md](Current/CutPlaneDesign.md) | 유한 평면 기하·선택·편집·표시 계약과 검증 한계 | 완료 — 평면 `527ed749`, GPU 연결 `673b56b6`; 스켈레탈 겹침 클릭 깊이 판정은 `Fix cut plane picking near skinned meshes`에 포함 |
 | [RenderModes.md](Current/RenderModes.md) | Solid/Wireframe/Vertices·입력·깊이·픽셀 캡처 계약 | 완료 — 본 부착 패치 선·점 초록색, D/R 빌드·두 모드 캡처 확인 (2026-11-06) |
 | [Scene.md](Current/Scene.md) | GameObject·다중 MeshComponent·선택·Gizmo | `3dc5d6ba` 기반 조각 hull 선택·중심 기즈모·노란 선택 모서리 구현, CPU/실행 진단 통과; 수동 화면 미확인 |
@@ -38,8 +38,8 @@
 | [MeshIslandMultiBoneCut.md](GPU/MeshIslandMultiBoneCut.md) | 격자 아일랜드를 실제 절단 loop·반공간 및 weight로 몸체에 배정하고 여러 본을 합쳐 자르기 | 완료 — MI-4 `e123cad1`, MI-5 `bffcf22f`(2026-11-17): 위팔491/167·허리90→A·cap54 drop, 양 허벅지300/187/175·constraint18→16·mask1회, 실제 척추182/337 및 P=1 옵션 비교18 PNG·Release 회귀6건 PASS·D3D12 ERROR0. 몸통 접힘·척추 절단 양팔 틈(uncapped17/loop fallback34)·작은 파편 미해결. 다중 경계 측정·Applied 이후 복구 후속; 기본값 on은 MA-6a(`dd7ca951`)에서 전환 |
 | [MultiBoneCutAnywhere.md](GPU/MultiBoneCutAnywhere.md) | 임의 위치 다중 본 절단: 유한 사각형·분리 본 제외 후보 선택, 예외 대신 무변경 거절과 1회 재시도, 다중 기본 on | 진행 중 — MA-1~6 구현·검증 완료(2026-11-30), 기본 on `dd7ca951`; 사용자 육안 확인 대기 |
 | [CutAnyDirection.md](GPU/CutAnyDirection.md) | Static 게시 동등성·중첩 P 연결 성분 소유권·물리 break·Frozen·연속 절단, CA-1~7b | 진행 중 — CA-4a `94e11564`; CA-4b anchor 분류 진단 완료(base `94e11564`); CA-4c 결정 Ownership 문서, 4c1 진행 중 |
-| [CutAnyDirectionEvidence.md](GPU/CutAnyDirectionEvidence.md) | CA-1·CA-2·CA-6a·CA-4a·CA-4b 검증·MACUTG·MAANCH 근거 | 진행 중 — CA-4b: loop 기반·깊은 P 우선·root 성분 B 제외·모델 소유 캐시, 빌드·CPU·회귀·variety·비용 재검증 완료 |
-| [CutAnyDirectionOwnership.md](GPU/CutAnyDirectionOwnership.md) | CA-4c 성분 기반 소유권 결정(`-ma-comp-owner`, 4c1~4c4) | 진행 중 — CA-4c2 완료(순수 함수), 다음 CA-4c3 |
+| [CutAnyDirectionEvidence.md](GPU/CutAnyDirectionEvidence.md) | CA-1·CA-2·CA-6a·CA-4a·CA-4b 검증·MACUTG·MAANCH 근거 | 진행 중 — CA-4c3 구현·CPU 3종 PASS(미커밋, base `bf544aae`), 실행 미검증; CA-4b: loop 기반·깊은 P 우선·root 성분 B 제외·모델 소유 캐시, 빌드·CPU·회귀·variety·비용 재검증 완료 |
+| [CutAnyDirectionOwnership.md](GPU/CutAnyDirectionOwnership.md) | CA-4c 성분 기반 소유권 결정(`-ma-comp-owner`, 4c1~4c4) | 진행 중 — CA-4c3 완료(소유권 소비, 부분 제거는 fallback), 다음 CA-4c3b(부분 제거 재시도) |
 | [GpuIslandPipeline.md](GPU/GpuIslandPipeline.md) | 섬 판정 GPU 이관·CPU oracle·verify 비교, G0~G5 | G2~G4 최종 검증(base `2c89992d`, 2026-11-26): Debug 빌드·LatticeTopologyTests 2011 PASS, 척추 off/on 동등·classify PASS; Xbot 다중 P 기존 충돌, Debug off/on 정렬 assertion으로 전체 완료 미충족; G0 성능 비교 기록, 기본 GPU 0·매 요청 CPU oracle 유지(절감 없음)·G5 보류 |
 | [PatchSkinning.md](GPU/PatchSkinning.md) | 스켈레탈 패치 조각 스키닝: joint 고정·끝점 스키닝·A 남은 길이 재분배 | 완료 — PS-0~PS-6·비용 측정, SP7e2 PASS, Debug/Release 회귀 PASS(2026-11-13); WO-2 A 가중치 상시 재분배(미커밋) |
 | [PatchRecutSkinning.md](GPU/PatchRecutSkinning.md) | 스키닝 패치 재절단: node 쪽 결과가 부모 팔레트를 승계해 스키닝 유지, 새 절단면은 node 강체 | 완료 — RS-1~RS-5(2026-11-23): node 쪽 skin 승계, 경계 0 local, 연속 재절단 PASS, Release 회귀 6종 옵션 1·0 PASS. AR4 장면 육안 차이는 작음(옵션 0 11.2 mm 어긋남은 로그로 확인) |

@@ -1,4 +1,4 @@
-상태: CA-4b 완료 — anchor 분류 진단, 빌드·CPU·회귀·variety 재검증 완료(base `94e11564`, 2026-12-01); CA-4a(`94e11564`)·CA-6a·CA-1·CA-2 근거 보존
+상태: 진행 중 — CA-4c3 완료(Release 빌드·CPU·회귀·A/B·variety 검증, base bf544aae); CA-4b 완료 — anchor 분류 진단, 빌드·CPU·회귀·variety 재검증 완료(base `94e11564`, 2026-12-01); CA-4a(`94e11564`)·CA-6a·CA-1·CA-2 근거 보존
 
 # 어떤 방향의 절단도 게시하기 — 검증 근거
 
@@ -223,3 +223,17 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
   - Xbot: `MAOWN stored valid=1 fallback=none comps=100 A=48 dedupB=1 nestedB=3 indep=98 notSeparated=[]`
 - 순수 함수(ComponentOwnership)는 아직 게시 경로에서 호출되지 않아 동작 변화 없음. 저장 경로 수정은 SkeletalPatchCopy.cpp.
 - 산출물: %TEMP%\CA4c2-Verify-20261201-111355.
+
+## CA-4c3 소유권 계획 소비 (2026-12-01, 미커밋, base bf544aae)
+
+- `PrepareOwnership`이 저장 graph·dedup/nested anchor 입력을 합쳐 `ComponentOwnership::Build`를 한 번 호출하고 두 변환 helper로 CPU 업로드 표를 만든다. 정상 비-P loop도 양쪽을 유지한다.
+- `OnCutResult`의 owner 성공 분기는 Relabel/Diagnose를 건너뛰며 `ClassifyCutBodies`는 GPU island override 대신 CPU 표를 업로드한다. body 슬롯은 기존 dedup 수를 유지한다.
+- dedup P 제거는 `notSeparated`가 아니라 nested→dedup 병합 뒤 `ComponentBody`의 body i+1이 비었는지로 결정한다(`RemovedDedupP`). nested가 주장한 성분이 있으면 dedup P를 유지한다.
+- 일부 P만 제거될 때는 기존 제출 함수에 분산된 snapshot·애니메이션 추종·길이표·부착 상태를 약 120줄 내 재생성하기 어려워, 표·break·detach 변경 전에 `MAOWN fallback=partial-removal`으로 off 경로에 돌린다. body 슬롯과 모든 P별 상태는 원래 전체 집합 그대로 유지한다. X02(P49 loops=[])의 P49 제외 게시는 이번 수정에서 미지원이다.
+- 모든 P가 제거되면 기존 `P=0 pending` 거절을 유지한다. 매핑 실패도 표와 break 변경 없이 기존 경로로 돌아가며 `MAOWN fallback=`을 Quiet에서도 한 줄 기록한다.
+- 리뷰 수정 CPU 재검증: nested P9가 성분을 가진 P7 유지·loop 없는 P49만 제거·전체 제거를 추가 검사했다. ComponentOwnershipTests·AnchorClassifyTests·PostCutGraphTests 모두 PASS(exit 0). 산출물은 저장소 밖 `%TEMP%\CA4c3ReviewCPU`에 보관했다.
+- CPU: 파일 헤더 cl 명령(`/std:c++14 /utf-8 /W4 /O2`)으로 ComponentOwnershipTests·AnchorClassifyTests·PostCutGraphTests 모두 PASS. 산출물은 저장소 밖 `%TEMP%\CA4c3CPU`에 보관했다. cl 환경 초기화의 vswhere 탐색 경고는 있었으나 컴파일과 실행은 모두 exit 0이다.
+- 실행 검증(Release 빌드 exit 0, 결과 `%TEMP%\CA4c3b-Verify-20261201-115846`): CPU 3종 PASS. owner off 회귀 `-debug 1` 8/8 PASS(FAIL·D3D12 ERROR 0). 조건 7 단일 수평 A(Xbot RightUpLeg)·B(CesiumMan leg_joint_R_1) 신규 vs `CA2-Review-Fixes\BaselineExe`: 4회 exit 0, 선택·MI·게시 정규화 diff 0(16/16, 15/15).
+- owner on variety All(`-cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1`): 33사례/43요청 PASS 33·REJECTED 10·CRASH 0, D3D12 ERROR 0. 요청별 결과·사유는 직전 CA4c3 검증과 동일. CA-4c2 대비 X02·X03은 IslandConflict 거절에서 Published로 바뀌었고 Cesium-V4는 Missing에서 `P=0 pending`으로 바뀌었다.
+- `MAOWN fallback=` 전체 1건: X02의 `partial-removal`(P49, loops=[]). 이 경로는 off 경로로 돌렸고 이후 요청은 계획 소비로 Published였다. X03은 폴백 없음.
+- 셀 03(`-ma-loop-diag 1`, owner on): CesiumMan·Xbot 모두 Published, 폴백 없음. CesiumMan `notSeparated=[P3]` → plan `bodies=2 loops=3 nestedMap=[7:3,10:3]`; Xbot plan `bodies=2 loops=5`.

@@ -33,6 +33,7 @@ struct Result
     std::vector<uint32_t> ComponentBody, NodeBody; // NodeBody의 제거된 노드는 MAX이다.
     std::map<uint32_t, std::array<uint32_t, 2>> LoopBody; // 비-P 및 같은 body loop도 양쪽 보존한다.
     std::vector<uint32_t> IndepAsA, NotSeparated; // 각각 성분 번호와 최종 소유 성분이 없는 P이다.
+    std::vector<uint32_t> RemovedDedupP; // nested 병합 후 body i+1에 소유 성분이 없는 dedup P이다.
     std::map<uint32_t, uint32_t> NestedToDedup; // nested P -> 가장 가까운 dedup 조상 P
 };
 // 모든 표를 함께 확정하며 실패하면 표 없이 fallback 사유만 반환한다.

@@ -1,4 +1,4 @@
-#include "SkeletalPatchCopy.h"
+﻿#include "SkeletalPatchCopy.h"
 #include "CutPerfLog.h"
 #include "CommandListManager.h"
 #include "GraphicsCore.h"
@@ -8,6 +8,7 @@
 #include "CuttingSystem.h"
 #include "SkeletalAutoRig.h"
 #include "AnchorClassify.h"
+#include "ComponentOwnership.h"
 #include "Util/CommandLineArg.h"
 #include "Renderer.h"
 #include "RootSignature.h"
@@ -111,11 +112,11 @@ namespace Viewer
                 * pose.GetNodeTransforms()[component.GetGeometry()->GetMesh(section).meshCBV];
         }
 
-        // Release 실행에서도 확인할 수 있도록 추출 로그를 파일과 debugger에 남긴다.
+        // 추출 로그를 파일과 debugger에 남기며 owner 폴백은 Quiet에서도 보존한다.
         void PatchLog(const char* format, ...)
         {
-            // 성능 측정의 quiet 모드에서는 파일 기록을 하지 않는다.
-            if (CutPerf::Quiet()) return;
+            // 기존 Quiet 동작은 유지하고 요청 소유권 폴백만 항상 기록한다.
+            if (CutPerf::Quiet() && std::strncmp(format, "MAOWN fallback=", 15) != 0) return;
 
             // 가변 인자를 한 번 포맷하고 동일한 문자열을 두 출력에 쓴다.
             char line[1024];
@@ -6024,9 +6025,9 @@ namespace Viewer
     };
 
     // cutter 출력의 실제 section 범위를 n+1 몸체로 판정하고 압축용 표를 보관한다.
-    // 승인된 GPU 표에 섬별 cap 보정을 적용하고 검증 카운터는 압축 완료 후 읽는다.
+    // 소유권 계획은 CPU 표를 올리고 기존 GPU 표는 섬별 보정과 검증을 유지한다.
     void SkeletalPatchCopy::ClassifyCutBodies(const GeometryBuffers& geometry, const IslandLabels& islands,
-        const std::vector<std::array<uint32_t, 2>>& capLoops, uint32_t side, uint32_t bodyCount)
+        const std::vector<std::array<uint32_t, 2>>& capLoops, uint32_t side, uint32_t bodyCount, bool forceCpu)
     {
         // 합성 압축 검사는 진단 옵션에서만 실행한다.
         CheckBodyCompaction();
@@ -6048,7 +6049,7 @@ namespace Viewer
 
             // 보정은 섬 전체의 몸체 변경만 허용하고 작은 요청 표로 제한한다.
             auto& job = *m_BodyJob;
-            job.GpuClassify = m_Job.m_ClassifyGpuReady;
+            job.GpuClassify = !forceCpu && m_Job.m_ClassifyGpuReady;
             if (job.GpuClassify)
             {
                 const auto& before = m_Job.m_IslandLabels;
@@ -6629,7 +6630,168 @@ namespace Viewer
         }
     }
 
-    // Missing 재시도를 먼저 판정하고 열린 경계 결과는 분류·압축과 게시 전에 거절한다.
+    // 저장된 입력을 한 번 계산하고 모든 표가 매핑된 요청만 소유권 경로로 넘긴다.
+    bool SkeletalPatchCopy::PrepareOwnership(const CutResultEntry& result,
+        std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP)
+    {
+        // 실패 시 원본 라벨과 break 목록을 보존하고 요청당 한 줄만 폴백을 남긴다.
+        std::string failure;
+        try
+        {
+            // 요청 snapshot과 기존 dedup body 슬롯의 일치를 먼저 검사한다.
+            if (!m_Ownership || !m_Ownership->Valid)
+                throw std::runtime_error(m_Ownership && !m_Ownership->Fallback.empty()
+                    ? m_Ownership->Fallback : "input-unavailable");
+            const auto& stored = *m_Ownership;
+            if (!m_SkinPatch || stored.DedupCuts.size() + 1 != m_BodySides.size())
+                throw std::runtime_error("body-count-mismatch");
+            ComponentOwnership::Input input;
+            input.GraphValid = stored.Valid;
+            input.Comp = stored.Graph.Comp;
+            input.LoopComp = stored.Graph.LoopComp;
+            input.AmbiguousLoops = stored.Graph.AmbiguousLoops;
+            input.UnresolvedLoops = stored.Graph.UnresolvedLoops;
+            input.A = stored.Dedup.A;
+            input.RootAnchorComps.insert(stored.Dedup.RootAnchorComps.begin(), stored.Dedup.RootAnchorComps.end());
+
+            // 원본과 패치 side 노드에 캐시 면적을 모으며 기존 A 선택을 그대로 쓴다.
+            input.Area.assign(stored.Graph.CompSize.size(), 0.0);
+            const uint32_t originalCount = uint32_t(stored.GraphTriangles.size());
+            const auto& cache = GetAnchorCache(*m_Job.m_Input->GetSource(), originalCount);
+            for (uint32_t t = 0; t < originalCount; ++t)
+            {
+                const auto patch = stored.GraphTriangles[t].Patch;
+                for (uint32_t side = 0; side < (patch == UINT32_MAX ? 1u : 2u); ++side)
+                {
+                    const uint32_t node = patch == UINT32_MAX ? t : originalCount + 2 * patch + side;
+                    const uint32_t comp = input.Comp.at(node);
+                    if (comp != UINT32_MAX) input.Area.at(comp) += cache.Area.at(t);
+                }
+            }
+
+            // dedup 순서는 body 번호이고 nested와 겹치는 P는 한 후보로 합친다.
+            std::map<uint32_t, ComponentOwnership::Cut> cuts;
+            for (const auto& cut : stored.DedupCuts)
+            {
+                input.DedupP.push_back(cut.Parent);
+                cuts[cut.Parent].P = cut.Parent;
+            }
+            for (const auto& cut : stored.NestedCuts) cuts[cut.Parent].P = cut.Parent;
+            for (auto& entry : cuts)
+            {
+                auto& cut = entry.second;
+                uint32_t ancestor = m_Job.m_Parents.at(cut.P);
+                size_t depth = 0;
+                while (ancestor != UINT32_MAX && !cuts.count(ancestor))
+                {
+                    if (++depth > m_Job.m_Parents.size()) throw std::runtime_error("invalid-p-graph");
+                    ancestor = m_Job.m_Parents.at(ancestor);
+                }
+                cut.ParentP = ancestor;
+                for (const auto* anchors : { &stored.Dedup, &stored.Nested })
+                    for (const auto& loop : anchors->EnclosingLoops)
+                        if (loop[0] == cut.P)
+                            cut.Loops.push_back({ loop[1], loop[2], loop[3] });
+                input.Cuts.push_back(std::move(cut));
+            }
+
+            // 순수 계획은 요청당 한 번 만들고 실패한 계획의 부분 표는 소비하지 않는다.
+            const auto plan = ComponentOwnership::Build(input);
+            if (!plan.Valid) throw std::runtime_error(plan.Fallback);
+            auto triangles = ComponentOwnership::ToTriangleSideBody(plan.NodeBody, originalCount,
+                uint32_t(m_SkinPatch->IslandSources.size()));
+            if (triangles.size() != m_SkinPatch->Islands.TriangleSideBody.size())
+                throw std::runtime_error("triangle-count-mismatch");
+            for (const auto& pair : triangles)
+                for (uint32_t body : pair)
+                    if (body != UINT32_MAX && body >= m_BodySides.size())
+                        throw std::runtime_error("triangle-body-missing");
+
+            // 모든 정상 leader의 양쪽을 확인하며 비-P loop도 drop 없이 보존한다.
+            for (const auto& segment : result.CapSegments)
+            {
+                if (!segment[2] || segment[3]) continue;
+                if (!plan.LoopBody.count(segment[1])) throw std::runtime_error("loop-leader-missing");
+            }
+            for (const auto& loop : plan.LoopBody)
+                for (uint32_t body : loop.second)
+                    if (body >= m_BodySides.size()) throw std::runtime_error("loop-body-missing");
+            auto loops = ComponentOwnership::ToLoopSideBody(plan.LoopBody);
+
+            // 부분 제거는 원래 P 전체로 만든 snapshot·길이표·부착·detach 상태를 함께 보존해 off로 돌린다.
+            // body 슬롯도 원래 번호를 유지하며 소유권 표나 break를 바꾸기 전에 폴백한다.
+            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < input.DedupP.size())
+                throw std::runtime_error("partial-removal");
+
+            // nested 병합 뒤 빈 body의 dedup P만 break와 분리 이력에서 제외한다.
+            const std::set<uint32_t> removed(plan.RemovedDedupP.begin(), plan.RemovedDedupP.end());
+            if (!m_MultiBreaks.empty() && m_MultiBreaks.size() != input.DedupP.size())
+                throw std::runtime_error("break-count-mismatch");
+            std::vector<BreakRequest> separatedBreaks;
+            size_t separated = 0;
+            for (size_t i = 0; i < input.DedupP.size(); ++i)
+            {
+                if (removed.count(input.DedupP[i])) continue;
+                ++separated;
+                if (!m_MultiBreaks.empty()) separatedBreaks.push_back(m_MultiBreaks[i]);
+            }
+            auto detachRoots = m_PendingDetachRoots;
+            detachRoots.erase(std::remove_if(detachRoots.begin(), detachRoots.end(),
+                [&removed](uint32_t root)
+                {
+                    // 분리되지 않은 관절의 Frozen 이력도 게시하지 않는다.
+                    return removed.count(root) != 0;
+                }), detachRoots.end());
+
+            // 모든 매핑 성공 뒤에만 게시 입력을 바꾸고 P=0은 호출자의 기존 거절로 보낸다.
+            m_SkinPatch->Islands.TriangleSideBody = std::move(triangles);
+            capTable = std::move(loops);
+            m_MultiBreaks = std::move(separatedBreaks);
+            m_PendingDetachRoots = std::move(detachRoots);
+            noSeparatedP = separated == 0;
+
+            // 계획 요약은 기존 diag 조건에서만 기록하며 Quiet 요청의 계산은 유지한다.
+            if (g_MALoopDiagnostics && !CutPerf::Quiet()) WritePatchLogSafely([&]()
+            {
+                // 성분 번호와 P 번호를 구분하여 nested 조상 매핑까지 남긴다.
+                std::string independent, missing, nested;
+                for (uint32_t comp : plan.IndepAsA)
+                    independent += (independent.empty() ? "" : ",") + std::to_string(comp);
+                for (uint32_t p : plan.NotSeparated)
+                    missing += (missing.empty() ? "P" : ",P") + std::to_string(p);
+                for (const auto& pair : plan.NestedToDedup)
+                    nested += (nested.empty() ? "" : ",") + std::to_string(pair.first) + ":" + std::to_string(pair.second);
+                PatchLog("MAOWN plan bodies=%zu loops=%zu indepAsA=[%s] notSeparated=[%s] nestedMap=[%s]\n",
+                    m_BodySides.size(), plan.LoopBody.size(), independent.c_str(), missing.c_str(), nested.c_str());
+                return std::string();
+            });
+            return true;
+        }
+        catch (const std::exception& error)
+        {
+            // 표 생성과 변환의 예외는 해당 요청의 기존 경로로 격리한다.
+            failure = error.what();
+        }
+        catch (...)
+        {
+            // 알 수 없는 매핑 실패도 같은 단일 폴백 로그로 남긴다.
+            failure = "unknown";
+        }
+
+        // owner가 켜진 요청의 폴백은 diag와 Quiet에 관계없이 기록한다.
+        try
+        {
+            // 기존 PatchLog 파일과 출력 경로를 그대로 사용한다.
+            PatchLog("MAOWN fallback=%s\n", failure.c_str());
+        }
+        catch (...)
+        {
+            // 로그 장치 실패가 기존 게시 경로로 돌아가는 것을 막지 않게 한다.
+        }
+        return false;
+    }
+
+    // 소유권 표 또는 기존 loop 경로를 선택하고 열린 경계는 게시 전에 거절한다.
     bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
         // 새 C로 삭제한 이전 복사본의 늦은 결과도 격리한다.
@@ -6786,7 +6948,7 @@ namespace Viewer
                 });
             }
 
-            // 보관 입력은 패치 수명과 독립적으로 유지하며 아직 소비하지 않는다.
+            // 보관 입력은 패치 수명과 독립적으로 유지해 아래 소유권 분기에서 소비한다.
             if (ownership)
             {
                 if (m_SkinPatch) input.GraphTriangles = std::move(m_SkinPatch->GraphTriangles);
@@ -6819,6 +6981,11 @@ namespace Viewer
             }
         }
 
+        // owner 옵션에서만 계획과 변환 표를 만들고 실패 요청은 기존 경로를 유지한다.
+        std::vector<std::array<uint32_t, 2>> ownershipCaps;
+        bool noSeparatedP = false;
+        const bool ownerReady = ownership && PrepareOwnership(result, ownershipCaps, noSeparatedP);
+
         // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
         if (!CutPerf::Quiet())
         {
@@ -6837,6 +7004,13 @@ namespace Viewer
         // A는 양의 반공간이므로 B를 음의 법선으로 0.1 m 이동해 간격을 만든다.
         if (result.Status == CutResultStatus::Published)
         {
+            // 소유 성분이 있는 P가 없으면 기존 P=0 사유로 무변경 거절한다.
+            if (ownerReady && noSeparatedP)
+            {
+                RejectCutResult(scene, "P=0 pending");
+                return true;
+            }
+
             // cutter side 0/1을 검증하고 누락은 공통 거절로 보낸다.
             auto* owner = scene.FindObject(m_CopyOwner);
             if (!owner)
@@ -6865,7 +7039,7 @@ namespace Viewer
             // 두 body 슬롯만으로 P=0을 단일 A/B 폴백에 넣지 않는다.
             const bool legacySingleAB = m_SelectionPCount >= 1 && m_BodySides.size() == 2 && !m_ForcedSingle;
 
-            if (m_SkinPatch)
+            if (m_SkinPatch && !ownerReady)
             {
                 try
                 {
@@ -6962,17 +7136,18 @@ namespace Viewer
             {
                 try
                 {
-                    // 실제 loop 집합으로 cap 귀속을 검사한 뒤에만 분류와 압축을 제출한다.
+                    // owner는 계획 표를 쓰고 기존 경로만 loop 다수결 검사를 수행한다.
                     std::set<uint32_t> real(relabel.Loops.begin(), relabel.Loops.end());
                     real.erase(UINT32_MAX);
-                    const auto capLoops = DiagnoseCapLoops(result, m_SkinPatch->Islands, real, uint32_t(m_BodySides.size()));
+                    const auto capLoops = ownerReady ? CapLoopResult{ LoopFailure::None, std::move(ownershipCaps) }
+                        : DiagnoseCapLoops(result, m_SkinPatch->Islands, real, uint32_t(m_BodySides.size()));
                     if (capLoops.Failure != LoopFailure::None)
                     {
                         RejectCutResult(scene, "IslandConflict");
                         return true;
                     }
                     for (uint32_t side = 0; side < 2; ++side)
-                        ClassifyCutBodies(*inputs[side], m_SkinPatch->Islands, capLoops.Table, side, uint32_t(m_BodySides.size()));
+                        ClassifyCutBodies(*inputs[side], m_SkinPatch->Islands, capLoops.Table, side, uint32_t(m_BodySides.size()), ownerReady);
                     CompactCutBodies(inputs, uint32_t(m_BodySides.size()));
                 }
                 catch (const std::exception& error)
