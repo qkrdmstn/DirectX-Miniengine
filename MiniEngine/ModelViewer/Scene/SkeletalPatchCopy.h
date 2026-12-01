@@ -116,7 +116,9 @@ namespace Viewer
             float offset, IslandDiagnosticState& state);
         // CPU oracle 결과를 패치와 작업에 보관한다.
         void LabelIslandOracle(SkeletalPatchBuffers& patch, IslandDiagnosticState& state);
-        // oracle 직후 원본 상태와 패치 반평면 표를 준비한다.
+        // GPU 전용 회수 표를 검증하고 완성된 섬 표만 채택한다.
+        bool BuildIslandsFromGpu(SkeletalPatchBuffers& patch);
+        // 확정된 섬 표로 원본 상태와 패치 반평면 표를 준비한다.
         void PrepareIslandGraph(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
             float offset, IslandDiagnosticState& state);
         // GPU root와 번호 및 투표를 비교하여 mirror 채택을 판단한다.
@@ -155,7 +157,8 @@ namespace Viewer
         ReadbackBuffer m_DistanceReadback, m_CellReadback; // verify 전용
         Math::Vector4 m_DistancePlane;
         bool m_IslandCompare = false; // CPU oracle 비교 요청
-        bool m_IslandGpuOnly = false; // GO-1에서는 oracle을 유지하고 GO-2에서 생략
+        bool m_IslandGpuOnly = false; // 기존 비교 옵션이 없는 GPU 전용 요청
+        const char* m_IslandGpuOnlyFailure = nullptr; // 준비·상태 회수 실패 사유
         ReadbackBuffer m_Readback;
         ReadbackBuffer m_SourceReadback, m_PoseReadback, m_OriginsReadback;
         ReadbackBuffer m_OutputReadback;
