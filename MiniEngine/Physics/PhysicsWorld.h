@@ -68,6 +68,8 @@ namespace MiniPhysics
         ConstraintHandle Remove = InvalidConstraint;
         std::vector<BodyActivation> Bodies;
         std::vector<ConstraintHandle> Enable;
+        // 중첩 배치에서 함께 제거할 경계이며 단일 요청은 비워 둔다.
+        std::vector<ConstraintHandle> BatchRemoves;
         BodyHandle ImpulseBody = InvalidBody;
         std::array<double, 3> Impulse{}, Point{};
     };
@@ -244,6 +246,9 @@ namespace MiniPhysics
         // 모든 거절 조건을 world 변경 없이 검사하고 통과하면 Prepared와 commit용 snapshot을 반환한다.
         // 거절하면 out은 그대로다.
         ConstraintBreakStatus PrepareConstraintBreak(const ConstraintBreakDesc& desc, PreparedConstraintBreak& out) const;
+        // 같은 world의 배치 Remove를 검증하고 전체 성공 시에만 out을 교체한다.
+        std::vector<ConstraintBreakStatus> PrepareConstraintBreaks(const std::vector<ConstraintBreakDesc>& requests,
+            std::vector<PreparedConstraintBreak>& out) const;
         // 검증된 snapshot을 게시한다.
         // 빈 snapshot이거나 제거할 관절이 사라졌으면 NotReady이며 world는 그대로다.
         ConstraintBreakStatus CommitConstraintBreak(PreparedConstraintBreak&& prepared);
@@ -274,6 +279,9 @@ namespace MiniPhysics
         bool GetBodyMass(BodyHandle handle, double& mass) const;
 
     private:
+        // world가 검증한 배치 경계만 사용해 단일 snapshot을 준비한다.
+        ConstraintBreakStatus PrepareConstraintBreakValidated(const ConstraintBreakDesc& desc,
+            PreparedConstraintBreak& out, const std::vector<ConstraintHandle>& removes) const;
         struct Impl;
         friend struct PhysicsWorldAccess;
         std::unique_ptr<Impl> m_Impl;

@@ -186,6 +186,10 @@ namespace Viewer
 
     private:
         friend class PhysicsSystem;
+        // 중첩 배치에서만 분할 계획과 함께 제거할 경계를 사용한다.
+        BreakStatus PrepareBreak(const BreakRequest& request, PreparedBreak& out,
+            const struct BoundaryBreak* plan, const std::vector<MiniPhysics::ConstraintHandle>& removes,
+            MiniPhysics::ConstraintBreakDesc* deferred = nullptr) const;
         // 게시 직전 조건을 변경 없이 확인하며 통과하면 Prepared다.
         BreakStatus CheckCommittable(const PreparedBreak& prepared, bool requireTopology) const;
         // 검사 뒤 world에 게시하고 topology 세대를 올린다.

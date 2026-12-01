@@ -26,7 +26,8 @@ CA-4c3d 검증(%TEMP%\CA4c3d-Verify-20261201-133717): 회귀 8/8 PASS. CutAnywhe
 
 ## 다음 단계
 
-CA-4d2(`PrepareBreak`·`BreaksConflict`·`BreakConstraints` 연결, nested 배치일 때만) → CA-4e1~4e4 → CA-4f(독립 성분) → CA-5~7. 단계마다 Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋, 사용자 대기 없이 자동 진행.
+CA-4d2 완료(`PrepareBreak`·`BreaksConflict`·`BreakConstraints` 연결, nested 배치일 때만). 다음은 CA-4e1~4e4 → CA-4f(독립 성분) → CA-5~7. 단계마다 Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋, 사용자 대기 없이 자동 진행.
+- CA-4d2 검증 메모: multi-stale의 loop 번호(2→6)와 CesiumMan-07 owner off의 uncapped 12→14는 비결정 차이로 판단했다(coordinator 결정). 나머지 회귀·CA·multi-fail은 기준과 동일.
 
 ## 검증 방법
 

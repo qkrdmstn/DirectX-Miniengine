@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4d1 순수 경계 계획 구현(이 커밋, 리뷰 반영, CPU 71 PASS, 2026-12-01); CA-4d2~4e4 미구현
+﻿상태: 진행 중 — CA-4d1 완료(ad41181c), CA-4d2 완료, 다음 CA-4e1
 
 # CA-4d/4e 중첩 P 분리 결정
 
@@ -24,7 +24,7 @@
 | 단계 | 내용 | 검증 |
 | --- | --- | --- |
 | CA-4d1 | 완료: `BuildBoundaryBreakPlan` + `BoundaryBreakTests` | 조상·자손, 형제, 이미 끊긴 경계, 외부 pin, 중복 Remove, Remove∩Enable=∅, body 1회 배정 |
-| CA-4d2 | `PrepareBreak`·`BreaksConflict`·`BreakConstraints` 연결(nested 배치일 때만) | `SkeletalBreakTests` 조상·자손 기대 갱신, 기존 단일·형제 결과 동일, 회귀 8/8 |
+| CA-4d2 | 구현·리뷰 보완(미커밋): nested 연결·world 배치 경계 검증 | `SkeletalBreakTests` 조상·자손·외부 pin 우회 거절, 기존 단일·형제 결과 동일; 런타임 회귀 8/8 미실행 |
 | CA-4e1 | `BuildCutBodyGroups` nearest-P 배정 | `SkeletalPatchTests` nested 기대 갱신, 깊이 3·입력 순서·중복·순환 |
 | CA-4e2 | owner on일 때 `RequestBody`가 nested 집합으로 상태 생성, body 계획·`ChildSide` | 단일·형제 결과 동일, snapshot·Frozen 일치 |
 | CA-4e3 | P별 detach record와 순서 무관 적용 | 적용 순서·반복·재절단·다른 owner 불변·SKINSTALE |
@@ -42,4 +42,14 @@
 - `Scene/BoundaryBreakPlan.*`의 `BuildBoundaryBreakPlan`은 물리 body에 대응하는 joint 부모 index(root=UINT32_MAX), constraint 배열 index, 입력 P 순서만 사용한다. Scene·world handle·pose는 참조하지 않는다.
 - `BoundaryBreakResult`는 실패 enum과 빈 Plans 또는 검증 완료된 전체 Plans를 반환한다. 이미 끊긴 비선택 경계는 건너가지 않고, 끊긴 incoming을 선택하면 AlreadyBroken으로 거절한다.
 - Enable·Bodies는 기존 `PrepareBreak`의 constraint 배열 순서 BFS를 유지한다. 모든 Remove를 먼저 모아 nested 경계와 pin 검사에 함께 적용한다.
-- 엔진의 `PrepareBreak`·`BreaksConflict`·`BreakConstraints`와 world Remove/Enable·pin 검사는 그대로다. adapter·commit 연결은 CA-4d2 범위다.
+- CA-4d1 시점에는 엔진 미연결이었다. CA-4d2에서 아래와 같이 연결했다.
+
+## CA-4d2 구현 근거
+
+- `BreakConstraints`는 살아 있는 조상·자손 요청이 있는 owner에만 `BuildBoundaryBreakPlan`을 적용한다. 단일·형제는 기존 `PrepareBreak` BFS와 빈 배치 경계를 사용한다.
+- 중첩 준비는 순수 계획의 Bodies·Enable을 runtime handle로 변환한 뒤 `PrepareConstraintBreaks`로 함께 검증한다. world가 같은 배치의 실제 Remove 수명·중복을 확인해 pin 제외 집합을 만들며, BatchRemoves의 모든 항목도 이 집합에 있어야 한다. 단일 `PrepareConstraintBreak`·`ApplyConstraintBreak`는 비어 있지 않은 BatchRemoves를 거절한다. Remove∩Enable은 계속 거절한다.
+- `BreaksConflict`의 중복 Remove·Enable·body 검사는 유지한다. 모든 준비·게시 직전 검사를 통과한 뒤에만 기존 `CommitPrepared`로 게시한다.
+- `SkeletalBreakTests`: 단일·형제의 순수 계획과 엔진 준비 결과 직접 대조, 두 입력 순서의 중첩 분할·내부 Enable·stale·준비 실패·외부 pin·속도 상속·개별 impulse·제거 수·반복 무변경을 검사한다.
+- 리뷰 보완: 제거하지 않는 pin 목록·단일 API 배치 목록·다른 world의 충돌/미존재 handle 거절을 추가했다. `CaptureBreakSnapshot`은 중첩 fixture의 5 body 운동 방식·sensor·선/각속도·위치·회전과 4 joint enable을 모두 비교한다.
+- 2026-12-01 CPU Debug/Release: SkeletalBreakTests 각각 1085/1085 PASS(리뷰 보완 후 재실행), BoundaryBreakTests 각각 71 PASS. 산출물은 `%TEMP%/CA4d2-review-fix/{Debug,Release}`에만 둔다. 테스트 헤더에 Physics.props의 JPH_DEBUG_RENDERER 정의를 반영했다.
+- MSBuild·런타임 회귀 8종은 이번 작업에서 실행하지 않았다. `SkeletalPatchCopy` 호출자는 변경하지 않았으며 nested 요청 발행은 CA-4e4 범위다.

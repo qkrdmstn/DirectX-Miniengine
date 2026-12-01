@@ -1,12 +1,13 @@
 ﻿// VS Developer PowerShell, 저장소 루트: CPU 산출물은 TEMP/BreakConstraintTests에만 둔다.
 // $bc = Join-Path $env:TEMP 'BreakConstraintTests'; New-Item -ItemType Directory -Force $bc | Out-Null
 // $sdk = 'MiniEngine/Build/ThirdParty/Jolt/build'
-// cl /nologo /std:c++17 /EHsc /W4 /utf-8 /MDd /DJPH_OBJECT_LAYER_BITS=16 /I MiniEngine/Physics /I MiniEngine/Core /I "$sdk/_deps/joltsource-src" "/Fo:$bc/" "/Fe:$bc/SkeletalBreakTests.exe" MiniEngine/ModelViewer/Scene/tests/SkeletalBreakTests.cpp MiniEngine/ModelViewer/Scene/SkeletalPhysicsSystem.cpp MiniEngine/Physics/PhysicsWorld.cpp MiniEngine/Physics/PhysicsWorldBodies.cpp MiniEngine/Physics/PhysicsWorldBreak.cpp MiniEngine/Physics/PhysicsWorldConstraints.cpp MiniEngine/Physics/PhysicsWorldStep.cpp MiniEngine/Physics/Collision/ConvexElem.cpp MiniEngine/Physics/Collision/AggregateGeom.cpp MiniEngine/Physics/Skeletal/SkeletalPhysicsAsset.cpp "$sdk/lib/Debug/Jolt.lib" /link "/PDB:$bc/SkeletalBreakTests.pdb"
+// cl /nologo /std:c++17 /EHsc /W4 /utf-8 /MDd /DJPH_OBJECT_LAYER_BITS=16 /DJPH_DEBUG_RENDERER /I MiniEngine/Physics /I MiniEngine/Core /I "$sdk/_deps/joltsource-src" "/Fo:$bc/" "/Fe:$bc/SkeletalBreakTests.exe" MiniEngine/ModelViewer/Scene/tests/SkeletalBreakTests.cpp MiniEngine/ModelViewer/Scene/SkeletalPhysicsSystem.cpp MiniEngine/ModelViewer/Scene/BoundaryBreakPlan.cpp MiniEngine/Physics/PhysicsWorld.cpp MiniEngine/Physics/PhysicsWorldBodies.cpp MiniEngine/Physics/PhysicsWorldBreak.cpp MiniEngine/Physics/PhysicsWorldConstraints.cpp MiniEngine/Physics/PhysicsWorldStep.cpp MiniEngine/Physics/Collision/ConvexElem.cpp MiniEngine/Physics/Collision/AggregateGeom.cpp MiniEngine/Physics/Skeletal/SkeletalPhysicsAsset.cpp "$sdk/lib/Debug/Jolt.lib" /link "/PDB:$bc/SkeletalBreakTests.pdb"
 // & "$bc/SkeletalBreakTests.exe"
 // Release는 /MDd 대신 /MD /O2 /DNDEBUG, lib/Release/Jolt.lib를 사용한다.
 #include "../../../Physics/tests/CollisionTestUtils.h"
 #include "../../../Physics/PhysicsWorldInternal.h"
 #include "../SkeletalPhysicsSystem.h"
+#include "../BoundaryBreakPlan.h"
 #include "../SkeletalPhysicsFrames.h"
 #include "../../../Physics/Collision/AggregateGeom.h"
 #include <cstdio>
@@ -477,23 +478,25 @@ struct BreakSnapshot
 {
     uint64_t Topology = 0;
     size_t Constraints = 0, Bodies = 0, Pairs = 0, TemporaryPairs = 0;
-    std::array<ConstraintHandle, 2> Joints{};
-    std::array<bool, 2> Enabled{};
-    std::array<BodyMotion, 3> Motion{};
-    std::array<std::array<double, 3>, 3> Position{}, Linear{}, Angular{};
-    std::array<bool, 3> Sensor{};
+    std::vector<ConstraintHandle> Joints;
+    std::vector<bool> Enabled;
+    std::vector<BodyMotion> Motion;
+    std::vector<std::array<double, 3>> Position, Linear, Angular;
+    std::vector<std::array<double, 4>> Rotation;
+    std::vector<bool> Sensor;
 
     // 모든 항목이 같은지 비교한다.
     bool operator==(const BreakSnapshot& other) const
     {
+        // fixture 전체의 자세와 물리 상태를 빠짐없이 비교한다.
         return Topology == other.Topology && Constraints == other.Constraints && Bodies == other.Bodies &&
             Pairs == other.Pairs && TemporaryPairs == other.TemporaryPairs && Joints == other.Joints &&
-            Enabled == other.Enabled && Motion == other.Motion && Position == other.Position &&
+            Enabled == other.Enabled && Motion == other.Motion && Position == other.Position && Rotation == other.Rotation &&
             Linear == other.Linear && Angular == other.Angular && Sensor == other.Sensor;
     }
 };
 
-// 세 body·두 관절 rig의 현재 상태를 읽어 snapshot으로 만든다.
+// rig의 모든 body와 관절 상태를 읽어 snapshot으로 만든다.
 static BreakSnapshot CaptureBreakSnapshot(PhysicsWorld& world, SkeletalPhysicsSystem& skeletal, Viewer::ObjectId owner)
 {
     // world 전체 수와 내부 pair 필터 크기를 읽는다.
@@ -505,25 +508,89 @@ static BreakSnapshot CaptureBreakSnapshot(PhysicsWorld& world, SkeletalPhysicsSy
     snapshot.Pairs = impl->PairFilter->Pairs.size();
     snapshot.TemporaryPairs = impl->PairFilter->TemporaryPairs.size();
 
-    // 관절 handle과 enable 상태를 읽는다.
-    for (uint32_t joint = 0; joint < 2; ++joint)
-    {
-        snapshot.Joints[joint] = skeletal.GetConstraintHandle(owner, joint);
-        ConstraintState state;
-        snapshot.Enabled[joint] = world.GetConstraintState(snapshot.Joints[joint], state) && state.Enabled;
-    }
-
-    // body별 운동 방식·pose·속도·sensor 상태를 읽는다.
-    for (uint32_t body = 0; body < 3; ++body)
+    // 마지막 body ID까지 순회하여 중첩 fixture의 추가 가지도 포함한다.
+    for (uint32_t body = 0; ; ++body)
     {
         const auto handle = skeletal.GetBodyHandle(owner, body);
+        if (handle == InvalidBody) break;
+        BodyMotion motion{};
+        std::array<double, 3> position{}, linear{}, angular{};
         std::array<double, 4> rotation{};
-        world.GetBodyMotion(handle, snapshot.Motion[body]);
-        world.GetBodyPose(handle, snapshot.Position[body], rotation);
-        world.GetBodyVelocity(handle, snapshot.Linear[body], snapshot.Angular[body]);
-        snapshot.Sensor[body] = world.IsSensor(handle);
+        world.GetBodyMotion(handle, motion);
+        world.GetBodyPose(handle, position, rotation);
+        world.GetBodyVelocity(handle, linear, angular);
+        snapshot.Motion.push_back(motion);
+        snapshot.Position.push_back(position);
+        snapshot.Rotation.push_back(rotation);
+        snapshot.Linear.push_back(linear);
+        snapshot.Angular.push_back(angular);
+        snapshot.Sensor.push_back(world.IsSensor(handle));
+    }
+
+    // 트리 fixture의 관절 수는 body 수보다 하나 작으며 끊긴 관절도 기록한다.
+    for (uint32_t joint = 0; joint + 1 < snapshot.Motion.size(); ++joint)
+    {
+        const auto handle = skeletal.GetConstraintHandle(owner, joint);
+        ConstraintState state;
+        snapshot.Joints.push_back(handle);
+        snapshot.Enabled.push_back(world.GetConstraintState(handle, state) && state.Enabled);
     }
     return snapshot;
+}
+
+// 공개 요청의 임의 경계와 다른 world의 같은 번호 handle로 pin 검사를 우회할 수 없는지 검사한다.
+static void CheckWorldBatchAllowance()
+{
+    // 두 world에서 같은 번호의 body와 관절을 만들어 handle 충돌을 재현한다.
+    PhysicsWorld world, otherWorld;
+    world.Initialize(16);
+    otherWorld.Initialize(16);
+    SkeletalPhysicsSystem skeletal(world), other(otherWorld);
+    const auto fixture = CreateThreeBodyFixture();
+    const auto frames = FixtureBodyFrames(fixture);
+    Check(skeletal.Register(1, fixture.Asset, fixture.NodeParents, frames), "Allowance local fixture");
+    Check(other.Register(1, fixture.Asset, fixture.NodeParents, frames), "Allowance other world fixture");
+    const auto pin = world.CreateSwingTwist({ skeletal.GetBodyHandle(1, 0), skeletal.GetBodyHandle(1, 2), fixture.Asset.Joints[0] });
+    const auto foreignPin = otherWorld.CreateSwingTwist({ other.GetBodyHandle(1, 0), other.GetBodyHandle(1, 2), fixture.Asset.Joints[0] });
+    Check(pin != InvalidConstraint && pin == foreignPin, "Allowance cross-world numeric collision");
+    const auto before = CaptureBreakSnapshot(world, skeletal, 1);
+
+    // 실제로 제거하지 않는 pin을 경계 목록에 적어도 배치 준비는 거절한다.
+    ConstraintBreakDesc desc;
+    desc.Remove = skeletal.GetConstraintHandle(1, 0);
+    desc.ImpulseBody = skeletal.GetBodyHandle(1, 1);
+    desc.Enable = { skeletal.GetConstraintHandle(1, 1) };
+    for (uint32_t i = 1; i < 3; ++i)
+        desc.Bodies.push_back({ skeletal.GetBodyHandle(1, i), frames[i], {}, {} });
+    desc.BatchRemoves = { pin };
+    std::vector<PreparedConstraintBreak> batch;
+    Check(world.PrepareConstraintBreaks({ desc }, batch) ==
+        std::vector<ConstraintBreakStatus>{ ConstraintBreakStatus::UnsupportedTopology } && batch.empty(),
+        "Batch rejects listed pin without Remove request");
+
+    // 단일 prepare와 Apply는 배치 목록 자체를 허용하지 않는다.
+    PreparedConstraintBreak single;
+    Check(world.PrepareConstraintBreak(desc, single) == ConstraintBreakStatus::UnsupportedTopology && !single.IsValid(),
+        "Single prepare rejects nonempty BatchRemoves");
+    Check(world.ApplyConstraintBreak(desc) == ConstraintBreakStatus::UnsupportedTopology,
+        "Single apply rejects nonempty BatchRemoves");
+
+    // 다른 world에서 가져온 같은 번호도 실제 배치 Remove가 아니므로 거절한다.
+    desc.BatchRemoves = { foreignPin };
+    Check(world.PrepareConstraintBreaks({ desc }, batch) ==
+        std::vector<ConstraintBreakStatus>{ ConstraintBreakStatus::UnsupportedTopology } && batch.empty(),
+        "Batch rejects colliding foreign-world pin handle");
+    const auto foreignOnly = otherWorld.CreateSwingTwist({ other.GetBodyHandle(1, 0), other.GetBodyHandle(1, 2), fixture.Asset.Joints[0] });
+    Check(foreignOnly != InvalidConstraint && foreignOnly != pin, "Allowance foreign-only handle setup");
+    desc.BatchRemoves = { foreignOnly };
+    Check(world.PrepareConstraintBreaks({ desc }, batch) ==
+        std::vector<ConstraintBreakStatus>{ ConstraintBreakStatus::UnsupportedTopology },
+        "Batch rejects foreign handle absent from this world");
+    desc.BatchRemoves.clear();
+    Check(world.PrepareConstraintBreaks({ desc }, batch) ==
+        std::vector<ConstraintBreakStatus>{ ConstraintBreakStatus::UnsupportedTopology },
+        "Derived batch allowance preserves external pin check");
+    Check(CaptureBreakSnapshot(world, skeletal, 1) == before, "Allowance rejections preserve whole fixture");
 }
 
 // 사전 검증이 상태를 바꾸지 않고 거절 사유별로 무변경인지, commit이 기존 break와 같은지 검사한다.
@@ -658,14 +725,9 @@ static void CheckBatchBreak(PhysicsWorld& world, SkeletalPhysicsSystem& skeletal
     Check(CaptureBreakSnapshot(world, skeletal, 50) == before50 && CaptureBreakSnapshot(world, skeletal, 51) == before51,
         "Batch second failure preserves first constraint");
 
-    // 같은 관절 중복과 한 요청이 Enable로 참조하는 관절을 다른 요청이 제거하는 경우는 양쪽 InvalidInput이다.
+    // 같은 관절 중복은 여전히 양쪽 InvalidInput이며 상태를 바꾸지 않는다.
     Check(!skeletal.BreakConstraints({ makeRequest(50, 1), makeRequest(50, 1) }, statuses) &&
         statuses[0] == BreakStatus::InvalidInput && statuses[1] == BreakStatus::InvalidInput, "Batch duplicate joint rejected");
-    Check(!skeletal.BreakConstraints({ makeRequest(50, 0), makeRequest(50, 1) }, statuses) &&
-        statuses[0] == BreakStatus::InvalidInput && statuses[1] == BreakStatus::InvalidInput, "Batch enable-remove conflict rejected");
-    Check(!skeletal.BreakConstraints({ makeRequest(50, 1), makeRequest(51, 1), makeRequest(50, 0) }, statuses) &&
-        statuses[0] == BreakStatus::InvalidInput && statuses[1] == BreakStatus::BatchRejected &&
-        statuses[2] == BreakStatus::InvalidInput, "Batch conflict marks only conflicting pair");
     Check(!skeletal.BreakConstraints({}, statuses) && statuses.empty(), "Empty batch rejected");
     Check(CaptureBreakSnapshot(world, skeletal, 50) == before50 && CaptureBreakSnapshot(world, skeletal, 51) == before51,
         "Batch conflicts change nothing");
@@ -703,6 +765,28 @@ static void CheckBatchBreak(PhysicsWorld& world, SkeletalPhysicsSystem& skeletal
     const auto branchGeneration = skeletal.GetTopologyGeneration(54);
     const auto branchConstraints = world.GetConstraintCount();
 
+    // 단일·형제의 순수 계획을 실제 기존 PrepareBreak의 handle 순서와 직접 대조한다.
+    for (const std::vector<Viewer::BoundaryCut> cuts : {
+        std::vector<Viewer::BoundaryCut>{{0, 1}}, std::vector<Viewer::BoundaryCut>{{1, 2}, {2, 3}} })
+    {
+        const auto plan = Viewer::BuildBoundaryBreakPlan({ UINT32_MAX, 0, 1, 0 },
+            {{0, 1}, {1, 2}, {0, 3}}, cuts);
+        Check(plan.Failure == Viewer::BoundaryBreakFailure::None, "Legacy comparison plan prepared");
+        for (size_t i = 0; i < cuts.size(); ++i)
+        {
+            Viewer::PreparedBreak prepared;
+            Check(skeletal.PrepareBreak(makeRequest(54, cuts[i].Incoming), prepared) == BreakStatus::Prepared,
+                "Legacy engine prepared");
+            std::vector<BodyHandle> bodies;
+            std::vector<ConstraintHandle> enable;
+            for (uint32_t body : plan.Plans[i].Bodies) bodies.push_back(skeletal.GetBodyHandle(54, body));
+            for (uint32_t joint : plan.Plans[i].Enable) enable.push_back(skeletal.GetConstraintHandle(54, joint));
+            Check(prepared.World.GetBodies() == bodies && prepared.World.GetEnabledConstraints() == enable &&
+                prepared.World.GetRemovedConstraint() == skeletal.GetConstraintHandle(54, plan.Plans[i].Remove),
+                "Single sibling engine equals pure plan");
+        }
+    }
+
     // 같은 rig의 독립 관절 둘은 세대 검사를 건너뛰는 순차 commit으로 모두 적용된다.
     Check(skeletal.BreakConstraints({ makeRequest(54, 1), makeRequest(54, 2) }, statuses) && statuses.size() == 2 &&
         statuses[0] == BreakStatus::Applied && statuses[1] == BreakStatus::Applied, "Same-rig batch statuses");
@@ -717,6 +801,83 @@ static void CheckBatchBreak(PhysicsWorld& world, SkeletalPhysicsSystem& skeletal
             motion == (detached ? BodyMotion::Dynamic : BodyMotion::Kinematic), "Same-rig batch body motion");
     }
     Check(skeletal.Unregister(54), "Branch fixture released");
+
+    // 중첩 배치는 요청 순서와 무관하게 조상 body 1과 자손 body 2를 독립 전환한다.
+    branch.NodeParents[4] = 1;
+    branch.Asset.Joints[2].ParentBody = 1;
+    branch.Asset.Joints[2].ParentBodyFromJoint.Position = { 0.5, 0, 0 };
+    branch.Asset.Joints[2].ChildBodyFromJoint.Position = {};
+    branch.NodeParents.push_back(2);
+    branch.RestNodeFrames.resize(6);
+    branch.RestNodeFrames[5].Position = { 0, 0.5, 0 };
+    sideBody.Node = 5;
+    branch.Asset.Bodies.push_back(sideBody);
+    sideJoint = branch.Asset.Joints[1];
+    sideJoint.ParentBody = 2;
+    sideJoint.ChildBody = 4;
+    branch.Asset.Joints.push_back(sideJoint);
+    for (bool reverse : { false, true })
+    {
+        Check(skeletal.Register(55, branch.Asset, branch.NodeParents, FixtureBodyFrames(branch)), "Nested fixture registered");
+        std::vector<Math::Matrix4> nodes;
+        for (auto frame : branch.RestNodeFrames)
+        {
+            frame.Position[0] += 0.01;
+            Math::Matrix4 matrix;
+            Check(Viewer::SkeletalFrames::TryRigidMatrix(frame, matrix), "Nested target matrix");
+            nodes.push_back(matrix);
+        }
+        Check(skeletal.UpdateKinematicTargets(55, Math::Matrix4(Math::kIdentity), nodes, 1.0f / 60), "Nested velocity targets");
+        auto ancestor = makeRequest(55, 0);
+        auto descendant = makeRequest(55, 1);
+        const auto before = CaptureBreakSnapshot(world, skeletal, 55);
+        Check(before.Motion.size() == 5 && before.Joints.size() == 4 && before.Rotation.size() == 5,
+            "Nested snapshot covers all five bodies and four joints");
+        auto invalid = descendant;
+        invalid.ExpectedTopologyGeneration++;
+        Check(!skeletal.BreakConstraints({ ancestor, invalid }, statuses) && statuses[0] == BreakStatus::BatchRejected &&
+            statuses[1] == BreakStatus::Stale, "Nested stale rejects whole batch");
+        invalid = descendant;
+        invalid.WorldImpulse[0] = FLT_MAX;
+        Check(!skeletal.BreakConstraints({ ancestor, invalid }, statuses), "Nested late prepare failure rejects batch");
+        Check(CaptureBreakSnapshot(world, skeletal, 55) == before, "Nested failures preserve pose velocity topology");
+
+        // 배치 밖 world pin은 중첩 분할에서도 거절하고 모든 body를 보존한다.
+        const auto pin = world.CreateSwingTwist({ skeletal.GetBodyHandle(55, 0), skeletal.GetBodyHandle(55, 2), branch.Asset.Joints[0] });
+        Check(pin != InvalidConstraint, "Nested external pin created");
+        const auto pinned = CaptureBreakSnapshot(world, skeletal, 55);
+        Check(!skeletal.BreakConstraints({ ancestor, descendant }, statuses) &&
+            CaptureBreakSnapshot(world, skeletal, 55) == pinned, "Nested real external pin rejects atomically");
+        Check(world.RemoveConstraint(pin), "Nested external pin removed");
+
+        // 서로 다른 impulse를 주어 조상에 자손 body가 중복 배정되지 않았는지 확인한다.
+        descendant.WorldImpulse = { 2, 0, 0 };
+        Check(skeletal.BreakConstraints(reverse ? std::vector<BreakRequest>{descendant, ancestor} :
+            std::vector<BreakRequest>{ancestor, descendant}, statuses) &&
+            statuses == std::vector<BreakStatus>({BreakStatus::Applied, BreakStatus::Applied}), "Nested batch accepted");
+        Check(world.GetConstraintCount() == before.Constraints - 2 && skeletal.GetTopologyGeneration(55) == before.Topology + 2 &&
+            skeletal.GetConstraintHandle(55, 0) == InvalidConstraint && skeletal.GetConstraintHandle(55, 1) == InvalidConstraint,
+            "Nested removes exactly two boundaries");
+        for (uint32_t body = 0; body < 5; ++body)
+        {
+            BodyMotion motion{};
+            Check(world.GetBodyMotion(skeletal.GetBodyHandle(55, body), motion) &&
+                motion == (body ? BodyMotion::Dynamic : BodyMotion::Kinematic), "Nested split body motion");
+            std::array<double, 3> linear{}, angular{};
+            Check(world.GetBodyVelocity(skeletal.GetBodyHandle(55, body), linear, angular), "Nested read velocity");
+            CheckNear(linear[0], 0.6 + (body == 1 ? 1.0 : body == 2 ? 2.0 : 0.0), 1e-4,
+                "Nested inherited velocity and own impulse once");
+        }
+        ConstraintState state;
+        Check(world.GetConstraintState(skeletal.GetConstraintHandle(55, 2), state) && state.Enabled && state.MotorsOff,
+            "Ancestor keeps and enables branch above descendant boundary");
+        Check(world.GetConstraintState(skeletal.GetConstraintHandle(55, 3), state) && state.Enabled && state.MotorsOff,
+            "Descendant keeps and enables its own subtree");
+        const auto applied = CaptureBreakSnapshot(world, skeletal, 55);
+        Check(!skeletal.BreakConstraints({ ancestor, descendant }, statuses) &&
+            CaptureBreakSnapshot(world, skeletal, 55) == applied, "Repeated nested batch adds no impulse");
+        Check(skeletal.Unregister(55), "Nested fixture released");
+    }
 
     // 준비 뒤 다른 break가 끼면 오래된 snapshot은 Stale로 거절되고 상태는 그대로다.
     Check(skeletal.Register(52, fixture.Asset, fixture.NodeParents, frames), "Stale fixture registered");
@@ -850,6 +1011,7 @@ int main()
     CheckSynchronousBreak(world, skeletal);
     CheckPreparedBreak(world, skeletal);
     CheckBatchBreak(world, skeletal);
+    CheckWorldBatchAllowance();
 
     // 뷰어 진단에 전달할 실제 물리 상태와 실패 보존을 검사한다.
     CheckDiagnosticState(world, skeletal);

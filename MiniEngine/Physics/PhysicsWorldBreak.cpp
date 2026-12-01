@@ -176,8 +176,51 @@ namespace MiniPhysics
         return CommitConstraintBreak(std::move(prepared));
     }
 
-    // 전체 요청을 world 변경 없이 검증하고 commit에 필요한 snapshot을 만든다.
+    // 단일 준비에는 배치 경계를 허용하지 않고 기존 검증을 실행한다.
     ConstraintBreakStatus PhysicsWorld::PrepareConstraintBreak(const ConstraintBreakDesc& desc, PreparedConstraintBreak& out) const
+    {
+        // 공개 입력만으로 외부 pin을 제외할 수 없게 한다.
+        if (!desc.BatchRemoves.empty()) return ConstraintBreakStatus::UnsupportedTopology;
+        return PrepareConstraintBreakValidated(desc, out, {});
+    }
+
+    // 같은 world의 실제 Remove 요청만 외부 pin 검사에서 허용하고 전체 성공 시 출력한다.
+    std::vector<ConstraintBreakStatus> PhysicsWorld::PrepareConstraintBreaks(
+        const std::vector<ConstraintBreakDesc>& requests, std::vector<PreparedConstraintBreak>& out) const
+    {
+        // 모든 제거 관절의 수명과 중복을 먼저 검증한다.
+        std::vector<ConstraintBreakStatus> statuses(requests.size(), ConstraintBreakStatus::Prepared);
+        std::vector<ConstraintHandle> removes;
+        for (const auto& request : requests)
+        {
+            if (!m_Impl || m_Impl->Constraints.find(request.Remove) == m_Impl->Constraints.end())
+                return std::vector<ConstraintBreakStatus>(requests.size(), ConstraintBreakStatus::NotReady);
+            if (std::find(removes.begin(), removes.end(), request.Remove) != removes.end())
+                return std::vector<ConstraintBreakStatus>(requests.size(), ConstraintBreakStatus::UnsupportedTopology);
+            removes.push_back(request.Remove);
+        }
+
+        // 호출자가 적은 경계도 이 배치의 실제 제거 관절에 속해야 한다.
+        std::vector<PreparedConstraintBreak> prepared(requests.size());
+        bool rejected = false;
+        for (size_t i = 0; i < requests.size(); ++i)
+        {
+            for (const auto handle : requests[i].BatchRemoves)
+                if (std::find(removes.begin(), removes.end(), handle) == removes.end())
+                    statuses[i] = ConstraintBreakStatus::UnsupportedTopology;
+            if (statuses[i] == ConstraintBreakStatus::Prepared)
+                statuses[i] = PrepareConstraintBreakValidated(requests[i], prepared[i], removes);
+            if (statuses[i] != ConstraintBreakStatus::Prepared) rejected = true;
+        }
+
+        // 실패 시 호출자의 출력과 world를 그대로 보존한다.
+        if (!rejected) out = std::move(prepared);
+        return statuses;
+    }
+
+    // world가 검증한 제거 집합으로만 외부 pin을 제외하고 snapshot을 만든다.
+    ConstraintBreakStatus PhysicsWorld::PrepareConstraintBreakValidated(const ConstraintBreakDesc& desc,
+        PreparedConstraintBreak& out, const std::vector<ConstraintHandle>& removes) const
     {
         // 기본 요청 값과 선택 관절의 수명을 검사한다.
         if (!m_Impl || !desc.Remove || desc.Bodies.empty()) return ConstraintBreakStatus::NotReady;
@@ -215,6 +258,7 @@ namespace MiniPhysics
         for (size_t i = 0; i < desc.Enable.size(); ++i)
         {
             if (desc.Enable[i] == desc.Remove ||
+                std::find(removes.begin(), removes.end(), desc.Enable[i]) != removes.end() ||
                 std::find(desc.Enable.begin(), desc.Enable.begin() + i, desc.Enable[i]) != desc.Enable.begin() + i)
                 return ConstraintBreakStatus::UnsupportedTopology;
             const auto found = m_Impl->Constraints.find(desc.Enable[i]);
@@ -228,7 +272,8 @@ namespace MiniPhysics
         // 다른 world 관절로 고정된 외부 pin과 빠뜨린 내부 관절을 거절한다.
         for (const auto& entry : m_Impl->Constraints)
         {
-            if (entry.first == desc.Remove) continue;
+            if (entry.first == desc.Remove ||
+                std::find(removes.begin(), removes.end(), entry.first) != removes.end()) continue;
             const bool a = findBody(entry.second.Parent) != nullptr;
             const bool b = findBody(entry.second.Child) != nullptr;
             if (a != b || (a && std::find(desc.Enable.begin(), desc.Enable.end(), entry.first) == desc.Enable.end()))

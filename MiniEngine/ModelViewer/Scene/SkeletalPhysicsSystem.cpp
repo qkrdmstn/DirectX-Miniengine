@@ -1,5 +1,6 @@
 ﻿#include "SkeletalPhysicsSystem.h"
 #include "../../Physics/Collision/AggregateGeom.h"
+#include "BoundaryBreakPlan.h"
 #include "SkeletalPhysicsFrames.h"
 #include "../../Physics/Collision/BodyMass.h"
 #include <algorithm>
@@ -414,6 +415,15 @@ namespace Viewer
     // 선택 관절 아래의 연결된 body를 rig와 world 변경 없이 검증한다.
     BreakStatus SkeletalPhysicsSystem::PrepareBreak(const BreakRequest& request, PreparedBreak& out) const
     {
+        // 공개 단일 요청은 기존 BFS와 빈 배치 경계로 준비한다.
+        return PrepareBreak(request, out, nullptr, {});
+    }
+
+    // 중첩 계획이 있을 때만 subtree를 교체하고 기존 세대·자세·속도 검증을 공유한다.
+    BreakStatus SkeletalPhysicsSystem::PrepareBreak(const BreakRequest& request, PreparedBreak& out,
+        const BoundaryBreak* plan, const std::vector<MiniPhysics::ConstraintHandle>& removes,
+        MiniPhysics::ConstraintBreakDesc* deferred) const
+    {
         // 같은 관절 재요청은 오래된 세대나 잘못된 impulse보다 우선한다.
         const auto found = m_Rigs.find(request.Owner);
         if (found == m_Rigs.end()) return BreakStatus::NotFound;
@@ -434,7 +444,7 @@ namespace Viewer
         std::vector<bool> included(rig.Bodies.size(), false);
         std::vector<uint32_t> pending{ child };
         included[child] = true;
-        for (size_t i = 0; i < pending.size(); ++i)
+        for (size_t i = 0; !plan && i < pending.size(); ++i)
         {
             for (size_t j = 0; j < rig.Joints.size(); ++j)
             {
@@ -448,6 +458,14 @@ namespace Viewer
         }
 
         // 전체 저장 공간과 목표를 준비하며 이 구간에서는 world나 세대를 변경하지 않는다.
+        if (plan)
+        {
+            pending = plan->Bodies;
+            for (uint32_t joint : plan->Enable) desc.Enable.push_back(rig.Joints[joint]);
+            desc.BatchRemoves = removes;
+        }
+
+        // 확정한 body 순서대로 목표와 속도를 복사한다.
         desc.Bodies.reserve(pending.size());
         for (uint32_t body : pending)
         {
@@ -460,9 +478,11 @@ namespace Viewer
             desc.Point[i] = request.WorldPoint[i];
         }
 
-        // world의 전체 선검증만 실행하며 통과하면 commit 입력을 호출자에게 넘긴다.
+        // 중첩 요청은 배치 검증으로 넘기고 단일 요청은 즉시 world 선검증한다.
         PreparedBreak prepared;
-        const auto status = m_World.PrepareConstraintBreak(desc, prepared.World);
+        const auto status = deferred ? MiniPhysics::ConstraintBreakStatus::Prepared
+            : m_World.PrepareConstraintBreak(desc, prepared.World);
+        if (deferred) *deferred = std::move(desc);
         switch (status)
         {
         case MiniPhysics::ConstraintBreakStatus::InvalidInput: return BreakStatus::InvalidInput;
@@ -560,14 +580,99 @@ namespace Viewer
         statuses.clear();
         if (requests.empty()) return false;
 
+        // 살아 있는 subtree 안에 다른 요청의 Remove가 있는 owner만 중첩 경로로 보낸다.
+        std::vector<BoundaryBreak> plans(requests.size());
+        std::vector<bool> nested(requests.size(), false);
+        std::vector<MiniPhysics::ConstraintHandle> removes;
+        for (const auto& entry : m_Rigs)
+        {
+            const auto& rig = entry.second;
+            std::vector<size_t> indices;
+            std::vector<BoundaryCut> cuts;
+            std::vector<uint32_t> parents(rig.Bodies.size(), UINT32_MAX);
+            std::vector<BoundaryConstraint> edges;
+            for (size_t j = 0; j < rig.Joints.size(); ++j)
+            {
+                const auto& joint = rig.Asset.Joints[j];
+                parents[joint.ChildBody] = joint.ParentBody;
+                edges.push_back({ joint.ParentBody, joint.ChildBody,
+                    rig.Joints[j] == MiniPhysics::InvalidConstraint });
+            }
+            for (size_t i = 0; i < requests.size(); ++i)
+                if (requests[i].Owner == entry.first && requests[i].JointId < edges.size())
+                {
+                    indices.push_back(i);
+                    cuts.push_back({ requests[i].JointId, edges[requests[i].JointId].Child });
+                }
+
+            // 부모 방향으로 살아 있는 경계만 거슬러 올라가 조상 요청을 찾는다.
+            bool hasNested = false;
+            for (const auto& cut : cuts)
+            {
+                uint32_t body = edges[cut.Incoming].Parent;
+                for (size_t depth = 0; body != UINT32_MAX && depth < parents.size(); ++depth)
+                {
+                    for (const auto& other : cuts)
+                        if (other.Child == body) hasNested = true;
+                    auto incoming = std::find_if(edges.begin(), edges.end(),
+                        [body](const BoundaryConstraint& edge) { return edge.Child == body; });
+                    if (incoming == edges.end() || incoming->Broken) break;
+                    body = incoming->Parent;
+                }
+            }
+            if (!hasNested) continue;
+
+            // 실패한 계획은 기존 개별 검증과 충돌 검사로 거절하며 부분 계획은 사용하지 않는다.
+            const auto result = BuildBoundaryBreakPlan(parents, edges, cuts);
+            if (result.Failure != BoundaryBreakFailure::None) continue;
+            for (size_t j = 0; j < indices.size(); ++j)
+            {
+                nested[indices[j]] = true;
+                plans[indices[j]] = result.Plans[j];
+                removes.push_back(rig.Joints[cuts[j].Incoming]);
+            }
+        }
+
         // 모든 요청을 무변경으로 검증한다. 통과 요청은 임시로 Prepared를 기록한다.
         std::vector<PreparedBreak> prepared(requests.size());
         std::vector<BreakStatus> result(requests.size());
         bool rejected = false;
+        std::vector<MiniPhysics::ConstraintBreakDesc> nestedRequests;
+        std::vector<size_t> nestedIndices;
         for (size_t i = 0; i < requests.size(); ++i)
         {
-            result[i] = PrepareBreak(requests[i], prepared[i]);
+            MiniPhysics::ConstraintBreakDesc desc;
+            result[i] = nested[i] ? PrepareBreak(requests[i], prepared[i], &plans[i], removes, &desc)
+                : PrepareBreak(requests[i], prepared[i]);
             if (result[i] != BreakStatus::Prepared) rejected = true;
+            if (nested[i])
+            {
+                nestedIndices.push_back(i);
+                nestedRequests.push_back(std::move(desc));
+            }
+        }
+
+        // 중첩 요청은 world가 같은 배치의 실제 Remove를 검증한 뒤 함께 준비한다.
+        if (!rejected && !nestedRequests.empty())
+        {
+            std::vector<MiniPhysics::PreparedConstraintBreak> worlds;
+            const auto worldStatuses = m_World.PrepareConstraintBreaks(nestedRequests, worlds);
+            for (size_t j = 0; j < nestedIndices.size(); ++j)
+            {
+                const auto i = nestedIndices[j];
+                switch (worldStatuses[j])
+                {
+                case MiniPhysics::ConstraintBreakStatus::Prepared: break;
+                case MiniPhysics::ConstraintBreakStatus::InvalidInput: result[i] = BreakStatus::InvalidInput; break;
+                case MiniPhysics::ConstraintBreakStatus::UnsupportedPose: result[i] = BreakStatus::UnsupportedPose; break;
+                case MiniPhysics::ConstraintBreakStatus::UnsupportedTopology: result[i] = BreakStatus::UnsupportedTopology; break;
+                default: result[i] = BreakStatus::NotReady; break;
+                }
+                if (result[i] != BreakStatus::Prepared) rejected = true;
+            }
+            if (!rejected)
+                for (size_t j = 0; j < nestedIndices.size(); ++j)
+                    prepared[nestedIndices[j]].World = std::move(worlds[j]);
         }
 
         // 검증된 요청 쌍의 겹침을 검사하고 겹친 양쪽을 InvalidInput으로 표시한다.
