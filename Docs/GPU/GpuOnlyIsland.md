@@ -1,4 +1,4 @@
-상태: 진행 중 (GO-2b 구현, 미커밋, base 7a8d1209, 브랜치 `island-gpu-only`, 2026-12-01; 빌드는 Claude가 실행)
+상태: 진행 중 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, 브랜치 `island-gpu-only`, 2026-12-01; 다음 GO-2c)
 
 # 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
 
@@ -100,18 +100,18 @@ m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생�
 
 - `SkeletalPatchJob::Submit`에서 `-island-gpu-only`(기본 0)와 네 플래그를 분리했다.
 - GO-1에서는 `m_IslandCompare || m_IslandGpuOnly`로 비교용 회수와 `DiagnoseIslands`의 oracle·비교를 유지한다. 새 옵션만 1이면 기존 `-island-gpu 1`과 같은 경로이며 oracle 생략은 GO-2에서 구현한다.
-- 검증: 지정 Release 빌드 실패(2026-12-01, 약 124초, MSB3073). 기존 `MiniEngine/Build/ThirdParty` junction이 작업 범위 밖 저장소를 가리키며, Jolt CMake 캐시의 기존 절대 경로 쓰기가 권한 거부됐다. junction과 외부 저장소는 수정하지 않았고 빌드 성공 조건을 충족하지 못해 커밋하지 않았다. 디스크 제약으로 Debug 빌드와 런타임 검증은 수행하지 않았다.
-- 독립 Codex 코드 리뷰: 발견 사항 없음. 실제 oracle 생략·GPU 전용 성능 검증은 GO-2 이후 범위다.
+- 검증: Release 빌드 성공(2026-12-01, 샌드박스 밖에서 실행; Codex 샌드박스 안에서는 ThirdParty junction 쓰기 거부로 MSB3073). 디스크 제약으로 Debug 빌드는 생략했다.
+- 독립 Codex 리뷰: 런타임 fallback(Poll·DiagnoseIslands)에서 두 플래그가 남는다는 지적 1건. 기존 `m_IslandVerify`도 같은 지점에서 끄지 않았으므로 GO-1은 동작 불변으로 두고 GO-2b에서 처리했다.
 
 ## GO-2a 결과
 - 부호는 `PrepareIslandSigns`·`PrepareIslandTriangleSigns`, oracle은 `LabelIslandOracle`, 비교는 `CompareIslandDistances`·`CompareIslandGpu`로 분리했다.
 - `PrepareIslandCrossings`·`PrepareIslandGraph`·`LogIslandDiagnostics`를 분리하고 `DiagnoseIslands`는 호출 흐름으로 정리했다. 동작·로그·타이머 구간·예외 범위·멤버 갱신 순서는 유지했다.
 - 기존 순서 보존을 위해 거리 비교는 부호 타이머 안, 그룹·Crossings는 oracle 전, GraphTriangles.Signs/Available/Patch/Sides는 같은 try 안의 oracle 후·GPU 비교 전으로 유지했다. GPU 전용 mirror·새 fallback 로그는 추가하지 않았다.
-- 검증: 원본 블록 대조·`git diff --check` 통과. Release 빌드는 미실행: 기존 ThirdParty junction과 Jolt CMake 캐시가 쓰기 허용 범위 밖 저장소를 가리켜 샌드박스에서 실행 불가다. Debug·런타임 검증은 수행하지 않았다.
+- 검증: 원본 블록 대조·`git diff --check` 통과. Release 빌드 성공(샌드박스 밖). 독립 Codex 리뷰 지적 없음.
 
 ## GO-2b 결과
 - 추가 함수: `BuildIslandsFromGpu`; 세 readback으로 빈 mirror를 구성하며 CPU Scores·JointScores는 비운다.
 - 채택 조건: Status·섬 수 → overflow → near → 섬 번호 → Body·SideDefault 범위 → 삼각형 수·표 일관성을 통과한 완성 표만 반영하며, 기존 classify 후속 조건을 유지한다.
 - fallback: 준비·한도·Map 실패, 미수렴, near·overflow, vote 미지원과 표 검증 실패는 같은 `DiagnoseIslands` 안에서 `LabelIslandOracle`로 계산하고 한 줄 사유를 남긴다.
 - 남은 것: GO-2c 횟수 집계·상세 진단 정리, GO-3 타이머, GO-4 실행 비교·측정과 LatticeTopologyTests; 최소 점수 가드와 adopt 로그는 이번 단계에 포함했다.
-- 검증: 정적 분기·diff·BOM 확인; 빌드는 Claude가 실행. 빌드·런타임·CPU 테스트는 실행하지 않았다.
+- 검증: Release 빌드 성공. Xbot 허벅지 1회(`-cut-perf-quiet 0`)에서 off·gpu-only·`-island-gpu 1` 모두 exit 0, body 수 0/19/52 동일. gpu-only는 `Island GPU-only adopt islands=3`를 남기고 oracle 진단(MI2 island 줄)은 나오지 않았다. 독립 리뷰(Sonnet, Codex 한도 소진): P1·P2 없음.

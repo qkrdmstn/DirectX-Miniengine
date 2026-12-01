@@ -2,7 +2,7 @@
 
 # 현재 Scene과 유한 평면 코드 지도
 
-GO-2b(base `7a8d1209`, 미커밋, 2026-12-01): `SkeletalPatchJob::BuildIslandsFromGpu`는 Status·번호·투표 readback만 검증해 CPU 점수 없는 독립 mirror를 채택한다. GPU 전용 요청의 비교용 readback은 생성·복사하지 않으며, `DiagnoseIslands`는 채택 성공 시 oracle을 생략하고 실패·미지원 시 같은 호출에서 `LabelIslandOracle`로 fallback한다. 부호·교차 snapshot 준비와 확정 표 이후 `PrepareIslandGraph` 순서를 유지하며 classify의 구조·override·64개 한도 및 ownerReady forceCpu 조건은 기존 경로를 따른다. 최소 점수 가드와 adopt·fallback 로그 포함; GO-2c 진단 집계·GO-3~4 후속, 빌드는 Claude가 실행([결정·결과](../GPU/GpuOnlyIsland.md#go-2b-결과)).
+GO-2a(`7a8d1209`, 2026-12-01): `DiagnoseIslands`를 `PrepareIslandSigns`·`CompareIslandDistances`·`PrepareIslandCrossings`·`LabelIslandOracle`·`PrepareIslandGraph`·`CompareIslandGpu`·`LogIslandDiagnostics` 호출 흐름으로 나눴다(동작 불변). GO-2b(`691727a0`, 2026-12-01): `SkeletalPatchJob::BuildIslandsFromGpu`는 Status·번호·투표 readback만 검증해 CPU 점수 없는 독립 mirror를 채택한다. GPU 전용 요청의 비교용 readback은 생성·복사하지 않으며, `DiagnoseIslands`는 채택 성공 시 oracle을 생략하고 실패·미지원 시 같은 호출에서 `LabelIslandOracle`로 fallback한다. 부호·교차 snapshot 준비와 확정 표 이후 `PrepareIslandGraph` 순서를 유지하며 classify의 구조·override·64개 한도 및 ownerReady forceCpu 조건은 기존 경로를 따른다. 최소 점수 가드와 adopt·fallback 로그 포함; GO-2c 진단 집계·GO-3~4 후속, Release 빌드·Xbot 허벅지 body 수 동일([결정·결과](../GPU/GpuOnlyIsland.md#go-2b-결과)).
 
 GO-1(base `3dc0464a`, 2026-12-01): `SkeletalPatchJob::Submit`은 `-island-gpu-only`(기본 0)를 읽고 `m_IslandCompare`·`m_IslandGpu`·`m_ConsumeGpu`·`m_IslandGpuOnly`를 분리한다. 이 단계는 새 옵션에서도 기존 비교용 readback과 `DiagnoseIslands`의 CPU oracle·비교를 유지한다([결정](../GPU/GpuOnlyIsland.md)).
 
