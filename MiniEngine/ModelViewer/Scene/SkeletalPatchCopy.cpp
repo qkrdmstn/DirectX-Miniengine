@@ -9469,6 +9469,39 @@ namespace Viewer
         cutPerfLabel.End();
     }
 
+    namespace
+    {
+        // 프로세스 수명 동안 GPU 전용 요청의 채택과 fallback 횟수를 사유별로 보관한다.
+        struct IslandGpuOnlyTotals
+        {
+            uint32_t Adopt = 0;
+            uint32_t Fallback = 0;
+            std::map<std::string, uint32_t> Reasons;
+        };
+        IslandGpuOnlyTotals g_IslandGpuOnlyTotals;
+
+        // 요청 결과를 누적하고 합계 한 줄과 사유별 짧은 줄을 출력한다.
+        void RecordIslandGpuOnly(const char* fallbackReason)
+        {
+            // 채택이면 채택 횟수를, fallback이면 전체와 사유별 횟수를 센다.
+            if (!fallbackReason)
+                ++g_IslandGpuOnlyTotals.Adopt;
+            else
+            {
+                ++g_IslandGpuOnlyTotals.Fallback;
+                ++g_IslandGpuOnlyTotals.Reasons[fallbackReason];
+            }
+
+            // 합계를 한 줄로 출력한다.
+            Utility::Printf("Island GPU-only totals adopt=%u fallback=%u\n", g_IslandGpuOnlyTotals.Adopt,
+                g_IslandGpuOnlyTotals.Fallback);
+
+            // 사유별 횟수는 버퍼 한도를 넘지 않도록 한 줄씩 출력한다.
+            for (const auto& entry : g_IslandGpuOnlyTotals.Reasons)
+                Utility::Printf("Island GPU-only reason %s=%u\n", entry.first.c_str(), entry.second);
+        }
+    }
+
     // 세 회수 표를 순서대로 검증하고 완성된 GPU 전용 섬 표만 채택한다.
     bool SkeletalPatchJob::BuildIslandsFromGpu(SkeletalPatchBuffers& patch)
     {
@@ -9612,6 +9645,9 @@ namespace Viewer
 
                 // 복사까지 성공한 완성 표만 이동해 부분 반영을 피한다.
                 IslandLabels labels = mirror;
+
+                // 예외가 날 수 있는 복사가 끝난 뒤에 집계해 fallback과의 이중 집계를 피한다.
+                RecordIslandGpuOnly(nullptr);
                 patch.Islands = std::move(mirror);
                 m_IslandLabels = std::move(labels);
                 m_ClassifyGpuReady = true;
@@ -9628,6 +9664,7 @@ namespace Viewer
 
         // 실패한 임시 표는 노출하지 않고 호출자가 oracle을 실행한다.
         Utility::Printf("Island GPU-only fallback reason=%s\n", reason);
+        RecordIslandGpuOnly(reason);
         return false;
     }
 
@@ -9905,9 +9942,13 @@ namespace Viewer
             // 섬별 최대 기여 joint와 이름을 상세 로그에 기록한다.
             for (const auto& island : patch.Islands.Islands)
             {
-                // GPU 전용 섬은 CPU 점수와 대표 joint 진단을 생략한다.
+                // GPU 전용 섬은 CPU 점수와 대표 joint 진단을 생략하고 GPU 요약만 남긴다.
                 if (island.Scores.empty())
+                {
+                    PatchLog("MI2 island side=%u tris=%u body=%u (gpu-only)\n", island.Side, island.Triangles,
+                        island.Body);
                     continue;
+                }
 
                 // CPU 점수가 있는 섬의 기존 상세 진단을 유지한다.
                 uint32_t joint = UINT32_MAX;

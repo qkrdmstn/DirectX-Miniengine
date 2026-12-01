@@ -1,4 +1,4 @@
-상태: 진행 중 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, 브랜치 `island-gpu-only`, 2026-12-01; 다음 GO-2c)
+상태: 진행 중 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2c 구현, 다음 GO-3)
 
 # 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
 
@@ -115,3 +115,11 @@ m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생�
 - fallback: 준비·한도·Map 실패, 미수렴, near·overflow, vote 미지원과 표 검증 실패는 같은 `DiagnoseIslands` 안에서 `LabelIslandOracle`로 계산하고 한 줄 사유를 남긴다.
 - 남은 것: GO-2c 횟수 집계·상세 진단 정리, GO-3 타이머, GO-4 실행 비교·측정과 LatticeTopologyTests; 최소 점수 가드와 adopt 로그는 이번 단계에 포함했다.
 - 검증: Release 빌드 성공. Xbot 허벅지 1회(`-cut-perf-quiet 0`)에서 off·gpu-only·`-island-gpu 1` 모두 exit 0, body 수 0/19/52 동일. gpu-only는 `Island GPU-only adopt islands=3`를 남기고 oracle 진단(MI2 island 줄)은 나오지 않았다. 독립 리뷰(Sonnet, Codex 한도 소진): P1·P2 없음.
+
+## GO-2c 결과
+- 집계: `BuildIslandsFromGpu`가 매 요청 뒤 `Island GPU-only totals adopt=<n> fallback=<n>` 한 줄과 사유마다 `Island GPU-only reason <name>=<n>` 한 줄씩을 낸다(Printf 256바이트 버퍼 때문에 줄을 나눔). 저장소는 익명 namespace의 `g_IslandGpuOnlyTotals`(프로세스 수명)다. 기존 adopt/fallback 줄은 그대로다.
+- 집계는 프로세스 수명 누적이므로 측정은 실행당 1장면 기준으로 읽는다.
+- 진단: non-quiet `LogIslandDiagnostics`에서 점수가 빈 섬은 Scores·대표 joint 진단을 건너뛰고 `MI2 island side= tris= body= (gpu-only)` 요약만 남긴다. `MI2 islands=` 줄은 기존 그대로이며 점수가 있는 섬의 출력은 바뀌지 않았다.
+- `-island-gpu-k`: 반복 횟수 `m_IslandK`를 줄이면 verify 상태 `status[0]!=0`이 되고 `BuildIslandsFromGpu`가 사유 `not-converged`로 집계·CPU fallback한다(코드 확인만, 수정 없음).
+- 검증은 호출자 빌드·실행으로 한다.
+- 확인(Claude): Release 빌드 성공. Xbot 허벅지 gpu-only는 `totals adopt=1 fallback=0`, `-island-gpu-k 1`은 `fallback reason=not-converged`·`reason not-converged=1`로 CPU fallback 후 published, 두 실행 모두 body 수 0/19/52·exit 0. 독립 리뷰(Sonnet): P2 Printf 256바이트 초과 위험 → 사유별 한 줄 출력으로 수정.
