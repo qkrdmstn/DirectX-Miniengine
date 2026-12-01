@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4b 완료(anchor 분류 진단, base `94e11564`, 2026-12-01); CA-4c 이후 보류; CA-4a·CA-6a·CA-3a2b 완료, 근거는 Evidence 참조
+﻿상태: 진행 중 — CA-4b 완료(anchor 분류 진단, base `94e11564`, 2026-12-01); CA-4c 결정 CutAnyDirectionOwnership.md, 구현 전; CA-4a·CA-6a·CA-3a2b 완료, 근거는 Evidence 참조
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
@@ -118,7 +118,7 @@
 | CA-3b | 교차 성분 추출 마스크 확장(`PatchExtractCS`), provenance당 1회 추출·제거 |
 | CA-4a | 완료 `94e11564`: PostCutGraph·MACUTG 진단만(공면 변·kind 2 보완), CPU 3종·Release·회귀 8/8·All 31/12/0 검증 |
 | CA-4b | 완료(base `94e11564`): `AnchorClassify`·`MAANCH` 진단만(dedup·nested). B_i는 P 교점을 감싼 cap loop의 자식 쪽 성분, 가장 깊은 P 우선. 모든 root anchor 성분을 B에서 제외하며 면적 최대만 A, 나머지는 독립. 자식 joint anchor·최상위 P·자식 anchor 누락 제외는 `legacyB=/legacyExcludedP=` 비교 전용. 모델 소유 캐시로 주소 재사용 방지. CPU 4종·회귀 8/8·variety 43요청 diff 0 재검증 완료(Evidence) |
-| CA-4c | 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` |
+| CA-4c | 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` — 결정 [CutAnyDirectionOwnership.md](CutAnyDirectionOwnership.md)(4c1~4c4) |
 | CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` |
 | CA-4e | 최종 group/attachment·Frozen: `BuildCutBodyGroups`·`BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord` |
 | CA-4f | 독립 조각 준비(굽기·충돌) |
