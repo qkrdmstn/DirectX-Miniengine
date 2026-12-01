@@ -1,4 +1,4 @@
-상태: 설계안 (base `55321d7b`, 브랜치 `island-gpu-only`, 2026-12-01, Codex 리뷰 반영)
+상태: 진행 중 (GO-1 구현, base `3dc0464a`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2 이후 미구현)
 
 # 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
 
@@ -95,3 +95,10 @@ m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생�
 - `-island-gpu-k 1`로 미수렴을 일으키면 CPU fallback으로 게시되고 사유가 로그에 남는다. ownerReady 요청도 게시된다.
 - 같은 장면의 `-island-gpu 1` 비교 모드 불일치 횟수를 기록한다.
 - off vs gpu-only의 CPU 판정 시간(LabelPatchIslands 또는 GPU mirror 구성 + RelabelCapLoops)과 `Island-gpu` 시간을 n=3으로 기록한다.
+
+## GO-1 결과
+
+- `SkeletalPatchJob::Submit`에서 `-island-gpu-only`(기본 0)와 네 플래그를 분리했다.
+- GO-1에서는 `m_IslandCompare || m_IslandGpuOnly`로 비교용 회수와 `DiagnoseIslands`의 oracle·비교를 유지한다. 새 옵션만 1이면 기존 `-island-gpu 1`과 같은 경로이며 oracle 생략은 GO-2에서 구현한다.
+- 검증: 지정 Release 빌드 실패(2026-12-01, 약 124초, MSB3073). 기존 `MiniEngine/Build/ThirdParty` junction이 작업 범위 밖 저장소를 가리키며, Jolt CMake 캐시의 기존 절대 경로 쓰기가 권한 거부됐다. junction과 외부 저장소는 수정하지 않았고 빌드 성공 조건을 충족하지 못해 커밋하지 않았다. 디스크 제약으로 Debug 빌드와 런타임 검증은 수행하지 않았다.
+- 독립 Codex 코드 리뷰: 발견 사항 없음. 실제 oracle 생략·GPU 전용 성능 검증은 GO-2 이후 범위다.

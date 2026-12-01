@@ -123,7 +123,8 @@ namespace Viewer
         bool m_IslandDispatchLimited = false;
         ReadbackBuffer m_DistanceReadback, m_CellReadback; // verify 전용
         Math::Vector4 m_DistancePlane;
-        bool m_IslandVerify = false;
+        bool m_IslandCompare = false; // CPU oracle 비교 요청
+        bool m_IslandGpuOnly = false; // GO-1에서는 oracle을 유지하고 GO-2에서 생략
         ReadbackBuffer m_Readback;
         ReadbackBuffer m_SourceReadback, m_PoseReadback, m_OriginsReadback;
         ReadbackBuffer m_OutputReadback;

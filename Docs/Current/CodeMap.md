@@ -2,6 +2,8 @@
 
 # 현재 Scene과 유한 평면 코드 지도
 
+GO-1(base `3dc0464a`, 2026-12-01): `SkeletalPatchJob::Submit`은 `-island-gpu-only`(기본 0)를 읽고 `m_IslandCompare`·`m_IslandGpu`·`m_ConsumeGpu`·`m_IslandGpuOnly`를 분리한다. 이 단계는 새 옵션에서도 기존 비교용 readback과 `DiagnoseIslands`의 CPU oracle·비교를 유지한다([결정](../GPU/GpuOnlyIsland.md)).
+
 CA-4e2: `SegmentJointSelection.h`의 `BuildNestedBodyPlan`은 유효 owner·집합 차이가 있을 때 MASEL 순서와 body별 반공간·nearest-P 그룹을 만든다. `SkeletalPatchCopy::RequestBody`는 요청 pose의 attachment·skin snapshot·Frozen·AnimFollow·A 전용 길이표를 `m_NestedPlan`에 별도 보관하고 loop 진단에서 MANEST를 남긴다. 기존 dedup 소유권·break·준비·게시 경로는 이 계획을 소비하지 않는다([결정](../GPU/CutAnyDirectionNested.md)).
 
 CA-4d1: `Scene/BoundaryBreakPlan.*`의 `BuildBoundaryBreakPlan`은 joint 트리·constraint·P 순서에서 nested Remove 경계별 Bodies/Enable을 만드는 순수 함수다. 실패는 빈 계획과 enum이며 엔진 연결은 CA-4d2다. `BoundaryBreakTests`로 단일·형제 결과를 손계산 기대값과 비교하고(엔진 `PrepareBreak`와의 직접 대조는 CA-4d2) 배치 분할·거절 원자성을 검사한다([결정](../GPU/CutAnyDirectionNested.md)).
