@@ -63,6 +63,7 @@
 - MACOMP(`CrossingSnapshot::Analyze`, `-ma-loop-diag 1`)는 CPU 예측으로 1e-5 경계에서 GPU와 몇 개 다를 수 있다. `inRect`는 추출 사각형 기준(패치 절단은 무한 평면)이며 성능 측정 때 끈다.
 
 **D4. 관절 anchor로 조각의 주인을 정하고, 관절 없는 분리 조각은 독립 Static으로 떨어뜨린다.**
+- 예외(CA-4f 결정 3, 2026-12-01): 패치 노드 삼각형 16개 미만인 독립 후보는 A에 합친다. 자세한 규칙은 [CutAnyDirectionIndependent.md](CutAnyDirectionIndependent.md).
 - 연결 판정
   - 절단 뒤 연결 그래프를 만든다. 노드는 현재 mask를 반영한 원본 잔여 삼각형과 이번 결과 조각이다.
   - 연결은 welded-edge와 provenance 접합 변으로 잇고, 실제로 잘린 연결만 제거한다.
@@ -121,8 +122,8 @@
 | CA-4c | 완료 — 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` — 결정 [CutAnyDirectionOwnership.md](CutAnyDirectionOwnership.md)(4c1~4c4), 근거 Evidence |
 | CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` — 결정 [CutAnyDirectionNested.md](CutAnyDirectionNested.md) |
 | CA-4e | 최종 group/attachment·Frozen: `BuildCutBodyGroups`·`BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord` |
-| CA-4f | 독립 조각 준비(굽기·충돌) |
-| CA-4g | 게시 통합(mask 1회·P=0 경로·최종 집합 적용) |
+| CA-4f | 독립 조각 준비(굽기·충돌) — 결정 [CutAnyDirectionIndependent.md](CutAnyDirectionIndependent.md)(4f1~4f3) |
+| CA-4g | 게시 통합(mask 1회·P=0 경로·최종 집합 적용) — 같은 결정 문서(4g1~4g2) |
 | CA-5a | 공통 요청 진입점 |
 | CA-5b | 재절단 순서·부분 성공 기록 |
 | CA-6a | loop 내부 교차만 bad=4 판정(기본 off), GPU MACROSSL/MACROSSP 진단 |

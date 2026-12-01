@@ -1,0 +1,44 @@
+﻿상태: 설계안 — CA-4f 독립 조각·CA-4g P=0 게시 결정(2026-12-01, Codex 리뷰 반영 개정), 구현 전
+
+# CA-4f/4g 독립 조각과 P=0 게시 결정
+
+상위: [CutAnyDirection.md](CutAnyDirection.md) D2·D4, [CutAnyDirectionOwnership.md](CutAnyDirectionOwnership.md), [CutAnyDirectionNested.md](CutAnyDirectionNested.md). 조사: Sonnet 읽기 전용 메모(2026-12-01, HEAD `8334a359`). 리뷰: Codex 읽기 전용(같은 날, must 11·should 7 → 아래 결정에 반영).
+
+## 목표
+
+- A·B_i 밖 성분(지금은 `IndepAsA`로 A에 합침)을 D4대로 본 없는 독립 Static 조각으로 게시한다.
+- P=0 pending 거절(CesiumMan 04 어깨, 06 손, 07 요청 2, 08 요청 3)을 게시로 바꾼다.
+
+## 결정
+
+1. **옵션 경계:** 모든 CA-4f/4g 변경은 `-ma-indep 1`(owner 유효일 때만)에서만 동작한다. `-ma-indep 0`이면 `RequestBody`·`OnCutResult`의 기존 거절(P=0, `noSeparatedP`, D2 (b))과 `IndepAsA` 합침이 그대로다.
+2. **독립 범위:** 이번 절단의 패치 노드(`originalCount + 2*patch + side`)를 가진 성분만 독립 후보다. 패치 노드가 없는 성분은 mask 대상이 아니므로 source에 남는다. Xbot 잔존 shell이 이 경우라는 것은 가설이며 4f1에서 성분별 패치 노드 수로 측정한다.
+3. **작은 조각 예외(D4 예외, 상위 문서에도 기록):** 패치 노드 삼각형(원본 잔여 + side 노드, cap 제외) 16개 미만인 독립 후보는 A에 합친다. 상수 하나, `MAOWN indep=` 로그에 합친 수를 남긴다.
+4. **굽기 pose는 요청 시점에 고정한다:** 독립 body는 요청 snapshot의 `JointsAtCut`만으로 만든 고정 팔레트(attach 보정 없음)로 게시 프레임에 굽는다. 지연 굽기 상태는 두지 않는다. 게시 프레임에 굽기 준비(PG ready 등)가 안 되면 그 요청은 장면 불변 거절(`indep bake not ready`)로 끝낸다. 굽기 후 Attachment 없음, `WorldIndependent`.
+5. **충돌:** `BuildDetachedCollision`의 kdop 생성을 "선택 section·component-local 위치 → AggregateGeom" 함수로 분리해 재사용한다. 충돌 사유는 굽기 뒤에 `detached kdop`으로 설정한다(`BakePatchSkin`의 `node attached` 초기화보다 뒤). 실패 시 1 mm bounds box, 그것도 실패하면 충돌 없이 게시하고 `MASTAT collision=unavailable`을 남긴다.
+6. **B 없는 큰 성분은 Static이다(D4):** loop가 P를 감싸지 않으면 P는 분리되지 않고 그 성분은 독립 Static이 된다(관절 constraint는 남는다). weight·지배 joint로 B로 승격하지 않는다.
+7. **분기 기준은 body 수가 아니라 계획이다:** 각 body에 종류(A / B_i(break 있음) / 독립)를 두고, 단일·다중 경로 선택과 불변식은 "break 수 = B 수", "body 수 = 1 + B 수 + 독립 수"로 쓴다. 바꿀 곳: `PrepareOwnership`(dedup/body 수, nested `Breaks+1` 검사), triangle-/loop-side body 범위, snapshot·attachment·remain-length 배열, `FinishCutResult`의 `m_BodySides.size()!=2` 분기, `PrepareMultiBodies`/`PrepareMultiPublication`, `BuildNestedDetachRecords`(B에만 record).
+8. **P=0 게시는 break 없는 다중 게시 상태다:** 최종 B가 0개면 `QueueBreaks`를 생략하고 `Update`가 "no-break publish" 상태를 직접 처리한다(`ConsumeMultiBreak`의 break 대기 분기를 우회). 요청 시점 rig/topology 세대를 저장해 게시 직전 같은지 확인하고(다르면 Stale 거절), 게시 전후 constraint 수 변화 0을 검사한다. mask 1회, detach record 0개, HUD clear·`MASTAT outcome=published reason=Published breaks=0`을 기존과 같게 남긴다.
+9. **P=0의 A:** attach node는 스켈레톤 루트 joint, 새 Frozen 없음 + 기존 detach 이력의 Frozen 보존(`ApplyRecutDetachHistory` 경로 그대로).
+10. **사전 P=0(06)은 별도 준비 경로:** MASEL P=0이면 forced-single·`selected.NodeId`·incoming 검사 대신 owner·revision·요청 pose·A snapshot을 독립으로 준비한다. D2 (b) "AlreadyBroken → Incoming not OK"는 `-ma-indep 1`에서만 제거한다. (a) Rig D5 우선·(c) rig 조기 return은 유지하고, 그로 인한 거절은 기대 결과로 따로 적는다.
+11. **독립 조각의 이후 절단:** 굽힌 독립 조각은 Static 조각이므로 재절단은 Static 경로이고 detach 이력 적용 대상이 아니다.
+
+## 단계 (각 약 300줄; Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋)
+
+| 단계 | 내용 | 검증 |
+| --- | --- | --- |
+| CA-4f1 | `-ma-indep` 옵션, `ComponentOwnership` 독립 body 계획(패치 노드 판정·16 임계) + CPU 테스트. 진단(`MAOWN indep=` 성분별 패치 노드·삼각형 수)만, `PrepareOwnership`는 아직 소비 안 함 | CPU, 회귀 8/8, CutAnywhere on/nested 결과 불변, Xbot shell 가설 측정 |
+| CA-4f2 | body 종류 표와 결정 7의 분기·불변식 전환, 독립 body snapshot(요청 pose 고정), 게시 연결(굽기 전 단계까지, 독립 body는 숨긴 채 장면 불변 거절 `indep publish pending`) | B가 있는 사례(셀 03 등)에서 body 종류·수 로그, 장면 불변 |
+| CA-4f3 | 결정 4·5: 게시 프레임 굽기·Attachment 해제·kdop·SyncBodies 등록, pending 거절 해제 | 독립 조각 수·삼각형 수, body handle 유효, 2초 뒤 낙하 ≥1 cm·바닥 접촉, 굽기 전후 정점 최대 오차 ≤1 mm, 다중 독립 ComponentId 유일 |
+| CA-4g1 | 사후 P=0(04, 07#2, 08#3): 결정 8 | 세 칸 게시, constraint 변화 0, 실패·stale 주입 시 장면 불변 |
+| CA-4g2 | 사전 P=0(06): 결정 9·10 | 06 게시, 회귀 8/8, 조건 7 diff 0 |
+
+예상 시간(Nested 단계 실측 기준): 단계당 구현 10~15분, 리뷰 2~5분, 리뷰 반영 약 10분, Release 빌드 1.5~3분, 회귀 약 1분, CutAnywhere 2회 5~6분, variety 약 11분.
+
+## 완료 조건
+
+- `-ma-indep 1`(+owner·nested): CutAnywhere 거절은 Xbot 09/10(기존 MI4h1)과 CesiumMan 11(기대 거절), 그리고 결정 10 (a)(c)로 적은 기대 거절뿐. CRASH 0, D3D12 오류 0, `skin_checked`가 있는 요청의 SKINSTALE 0.
+- 독립 조각: 결정 4·5와 CA-4f3 검증 항목 충족, 패치 밖 잔존 shell은 움직이지 않음. 충돌 주입 실패 시 `collision=unavailable`로 게시.
+- `-ma-indep 0`: 회귀 8/8, CutAnywhere on/nested/off가 CA-4e4b(`8334a359`)와 같다.
+- Static 동등성 비교(상위 CA-7a: 같은 평면·요청 pose·연속 절단, 연결 성분 정규화)에서 작은 조각 A 합침 차이를 보고한다.
+- 기본값 전환(`-ma-indep`·`-ma-nested`·owner)은 CA-7b에서 한다.
