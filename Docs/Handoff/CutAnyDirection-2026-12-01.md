@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4c 완료(d14a5b18), CA-4d1 구현 완료·미커밋, Sonnet 리뷰 중(2026-12-01 14:0x)
+﻿상태: 진행 중 — CA-4c 완료(d14a5b18), CA-4d1 완료(ad41181c), 다음 CA-4d2(2026-12-01 14:0x)
 
 # CA(어떤 방향 절단 게시) 인계 — 2026-12-01 14:20
 
@@ -18,11 +18,11 @@
 
 CA-4c3d 검증(%TEMP%\CA4c3d-Verify-20261201-133717): 회귀 8/8 PASS. CutAnywhere owner on(`CA-a2`) PASS 14·REJECTED 4·FAIL 2·CRASH 0, CesiumMan 03 척추+양팔 게시, CesiumMan 10 주입 재시도 게시. owner off(`CA-b2`)는 CA-4c3c와 같음. FAIL 2(Xbot 09/10 주입)는 기존 `MI4h1 transformed selection mismatch`로 검증 불가 사례이며 이번 변경과 무관. Codex 리뷰 must 0, should 1(옵션 마지막 값) 반영.
 
-## 진행 중: CA-4d1
+## 완료: CA-4d1 (ad41181c)
 
-- Codex가 구현을 마친 직후 한도 소진(해제 14:28)으로 job이 끝났다. 결과는 미커밋 작업 트리에 있다: 새 `Scene/BoundaryBreakPlan.h/.cpp`(129줄), `Scene/tests/BoundaryBreakTests.cpp`(112줄, 파일 머리에 빌드 명령), vcxproj/filters 등록, CodeMap·Nested.md·README 상태 갱신.
-- 확인됨: CPU 테스트 Debug/Release 71 checks PASS, Release ModelViewer 링크 성공(`%TEMP%\CA4d1\Output`). 엔진 연결이 없어 회귀 8종은 영향 없음(CA-4d2에서 돌린다).
-- 남은 일: 리뷰(기준: Nested.md 물리 분리 계약·CA-4d1 행) 반영 → 로컬 커밋 `... (CA-4d1)`. 이 세션에서 Sonnet 리뷰를 시작했다. 커밋이 없으면 새 계정에서 새 Codex 리뷰부터 다시 한다. 원래 구현 프롬프트는 `%TEMP%\ca4d1-prompt.txt`.
+- `Scene/BoundaryBreakPlan.h/.cpp`의 `BuildBoundaryBreakPlan`(순수 함수, 엔진 미연결) + `Scene/tests/BoundaryBreakTests.cpp`(빌드 명령은 파일 머리). Codex가 구현했고, 리뷰·수정은 Codex 한도 소진(해제 14:28) 때문에 Sonnet이 맡았다. must 0, should 4건 반영.
+- 검증: CPU 테스트 Debug/Release 71 checks PASS, Release ModelViewer 링크 성공. 엔진 연결이 없어 회귀 8종은 돌리지 않았다(CA-4d2에서 돌린다).
+- CA-4d2 주의: 단일·형제 결과가 엔진 `PrepareBreak`와 같은지는 지금 손계산 기대값으로만 확인했다. CA-4d2에서 엔진과 직접 대조한다. `RemoveEnableOverlap`·`DuplicateEnable`은 구조상 도달하지 않는 방어 검사다.
 
 ## 다음 단계
 

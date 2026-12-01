@@ -9,7 +9,7 @@
 | 문서 | 용도 | 상태 |
 | --- | --- | --- |
 | [Weekend-2026-10-24-25.md](Handoff/Weekend-2026-10-24-25.md) | Claude용 주말 작업·최종 설계 결정·커밋 구분·검증·다음 작업 주의점 | 완료 — `feb35f23` 및 `39db69f3` 커밋된 Jolt 조회 기준, 2026-10-26 확인 |
-| [CutAnyDirection-2026-12-01.md](Handoff/CutAnyDirection-2026-12-01.md) | CA 계정 인계: 현재 커밋·진행 중 CA-4d1·다음 단계·검증 명령·열린 문제 | 진행 중 — CA-4c 완료(d14a5b18), CA-4d1 구현 중 |
+| [CutAnyDirection-2026-12-01.md](Handoff/CutAnyDirection-2026-12-01.md) | CA 계정 인계: 현재 커밋·진행 중 CA-4d1·다음 단계·검증 명령·열린 문제 | 진행 중 — CA-4d1 완료(ad41181c), 다음 CA-4d2 |
 
 ## Current — 현재 현황
 
