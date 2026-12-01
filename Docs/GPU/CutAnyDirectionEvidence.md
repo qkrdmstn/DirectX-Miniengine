@@ -237,3 +237,13 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
 - owner on variety All(`-cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1`): 33사례/43요청 PASS 33·REJECTED 10·CRASH 0, D3D12 ERROR 0. 요청별 결과·사유는 직전 CA4c3 검증과 동일. CA-4c2 대비 X02·X03은 IslandConflict 거절에서 Published로 바뀌었고 Cesium-V4는 Missing에서 `P=0 pending`으로 바뀌었다.
 - `MAOWN fallback=` 전체 1건: X02의 `partial-removal`(P49, loops=[]). 이 경로는 off 경로로 돌렸고 이후 요청은 계획 소비로 Published였다. X03은 폴백 없음.
 - 셀 03(`-ma-loop-diag 1`, owner on): CesiumMan·Xbot 모두 Published, 폴백 없음. CesiumMan `notSeparated=[P3]` → plan `bodies=2 loops=3 nestedMap=[7:3,10:3]`; Xbot plan `bodies=2 loops=5`.
+
+## CA-4c4 통합 검증 (2026-12-01)
+
+- 대상: CA-4c1 `34e50775`, CA-4c2 `bf544aae`, CA-4c3 `4442b20a`, CA-4c3b `0439b552`, CA-4c3c `2f793d00`. Release 빌드 exit 0.
+- off(옵션 없음): 회귀 `-debug 1` 8/8 PASS, 조건 7 단일 수평 A·B 신규 vs `CA2-Review-Fixes\BaselineExe` diff 0, Static `-cut 1` 값은 baseline과 동일.
+- on(`-cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1`): variety All 33사례/43요청 PASS 33·REJECTED 10·CRASH 0, Vertical 10사례/12요청 PASS 10·REJECTED 2·CRASH 0. X02는 부분 제거(P49, loops=[]) 뒤 Missing 재시도로 attempt 1 Published. 셀 03은 Xbot·CesiumMan 모두 Published, CesiumMan plan `bodies=2 loops=3 nestedMap=[7:3,10:3]`(척추 B 있음), Xbot plan `bodies=2 loops=5`.
+- CA-4c3c 재검증(결과 `%TEMP%\CA4c3c-Verify-20261201-125354`): off 회귀 8/8 PASS. CesiumMan 양 허벅지 owner on, `-skeletal-multi-missing 1`: MAREJ attempt 0 Missing retry=1, attempt 1 Missing final, `MAHUD reason=Missing (after retry)`, 주입 정리 PASS. `-skeletal-multi-missing 2`: attempt 0만 주입, attempt 1 Published(`MAHUD cleared`). 러너 class는 CesiumMan 10에 옛 기대(uncapped 거절)가 남아 FAIL로 표시되나 의도한 결과다. owner off는 이전 InjOff와 같다(1: Missing 최종 거절, 2: uncapped 10 거절).
+- owner on variety 재측정은 이전 실행과 요청별 결과·사유 diff 0. MALOOP 문자열의 loop 번호 순서는 실행마다 달라 비교에서 제외했고, 한 실행에서 Xbot-V3 두 번째 요청의 loop seg 값이 다르게 나왔으나 재실행에서는 이전과 일치했다(실행 간 변동).
+- 제약: Xbot 양 허벅지 주입 사례(09·10)는 기존 `MI4h1 transformed selection mismatch` 예외로 주입 이전에 거절되어 검증에 쓸 수 없다(CA-4c와 무관한 기존 문제).
+- 독립 성분은 A로 임시 처리한다. nested body 소유는 [CutAnyDirectionNested.md](CutAnyDirectionNested.md)에서 다룬다.

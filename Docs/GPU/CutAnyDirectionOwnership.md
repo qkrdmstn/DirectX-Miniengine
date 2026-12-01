@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4c3c 구현(미커밋, base 2fb9e278)
+﻿상태: 완료 — CA-4c1~4c4 (34e50775, bf544aae, 4442b20a, 0439b552, 2f793d00), 2026-12-01; 독립 성분 A 임시, nested body는 CutAnyDirectionNested.md
 
 # CA-4c 연결 성분 기반 소유권 결정
 
