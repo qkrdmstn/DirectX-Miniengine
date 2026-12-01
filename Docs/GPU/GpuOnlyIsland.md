@@ -1,0 +1,97 @@
+상태: 설계안 (base `55321d7b`, 브랜치 `island-gpu-only`, 2026-12-01, Codex 리뷰 반영)
+
+# 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
+
+## 목표
+- `-island-gpu 1`은 매 요청 CPU oracle(`LabelPatchIslands`)을 함께 돌려 비교한다. 그래서 GPU를 켜도 CPU 판정 시간이 줄지 않는다([GpuIslandPipeline.md](GpuIslandPipeline.md) G0 측정).
+- 정상 요청에서는 CPU oracle 없이 GPU 섬 번호·투표 결과만으로 섬 표를 만드는 옵션을 추가한다.
+- off(CPU 경로)와 GPU 전용 경로의 CPU 판정 시간, GPU 섬 단계 시간을 같은 장면에서 잰다.
+- 기본값과 기존 `-island-gpu`·`-island-gpu-verify` 동작은 바꾸지 않는다.
+
+## 범위 밖
+- G5(cap loop 보정·섬 재라벨·cap 투표의 GPU 이관)는 계속 보류한다. `RelabelCapLoops`·`DiagnoseCapLoops`·ownership 계획은 CPU에 둔다.
+- Debug 실행 assertion과 Xbot 다중 P 기존 충돌은 고치지 않는다. 측정·검증에서 기존 결함과 새 실패를 구분해 기록한다.
+- 기본값 전환은 측정 뒤 사용자가 따로 결정한다.
+
+## 옵션 조합
+| `-island-gpu` | `-island-gpu-verify` | `-island-gpu-only` | GPU dispatch | CPU oracle·비교 | GPU 결과 채택 |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 0 | 0 | 아니오 | 아니오(CPU 경로) | 아니오 |
+| 1 | 0 | 0 | 예 | 예 | 비교 성공 시(기존) |
+| x | 1 | x | 예 | 예 | 기존 규칙 |
+| 0 | 0 | 1 | 예 | **아니오** | GPU 채택 조건 통과 시 |
+| 1 | 0 | 1 | 예 | 예 | 기존 `-island-gpu 1`과 같음 |
+- oracle 생략은 기존 두 옵션이 모두 0일 때만이다. 내부 플래그는 "GPU 실행 / CPU 비교 / GPU 채택" 셋과 `m_IslandGpuOnly`로 나눈다.
+
+## 결정과 이유
+1. **별도 옵션 `-island-gpu-only 1`을 둔다.** 기존 옵션 의미를 바꾸지 않아 이전 측정과 비교할 수 있다.
+2. **추가 readback 없이 기존 세 readback으로 섬 표를 만든다.**
+   - `m_StatusReadback`·`m_NumberReadback`·`m_VoteReadback`(같은 추출 fence)을 쓴다.
+   - 지금 `DiagnoseIslands`의 mirror는 `patch.Islands`(oracle 결과)를 복사해 시작한다. GPU 전용 경로는 빈 `IslandLabels`에서 시작해 섬 배열은 GPU 섬 수로, 삼각형 표 둘은 실제 patch 삼각형 수로 할당한다.
+   - CPU double `Scores`·`JointScores`는 비워 둔다.
+3. **GPU 전용 채택 조건은 CPU 비교 성공을 요구하지 않는다.**
+   - 기존 비교 경로는 `distanceMatch`·`partitionMatch`·`numberMatch` 승인 조건을 그대로 쓴다.
+   - GPU 전용 경로 조건: GPU 실행·`m_VoteSupported`·readback 성공·UF 수렴·overflow 없음·near 없음·표 유효성 통과.
+   - 통과하면 `m_ClassifyGpuReady`를 기존과 같은 의미로 세운다.
+4. **검사 순서를 고정한다.**
+   - Status와 섬 수 범위 → overflow → near → 삼각형별 섬 번호 범위 → Body·SideDefault 범위 → 삼각형 수·표 일관성.
+   - 완성된 임시 mirror만 `patch.Islands`·`m_IslandLabels`에 반영한다. 중간에 실패하면 반영하지 않고 CPU로 다시 계산한다.
+   - `Status[0]==0`은 UF 수렴만 뜻하므로 vote 성공으로 보지 않는다.
+5. **실패와 미지원 요청은 그 요청만 CPU로 계산한다(fallback).**
+   - 대상: near, UF 미수렴, overflow, dispatch·버퍼 한도 초과, 준비·Map 실패, `m_VoteSupported == false`(Influence·dynamic root).
+   - 이유: 마무리 기준이 "어디를 잘라도 게시"이므로 절단 거부보다 fallback이 맞다. near에서 GPU 정수 결과를 쓰면 CPU double 결과와 body가 달라질 수 있다.
+   - 시점: `Poll` 직후 같은 `DiagnoseIslands` 안에서, 다음 `Submit`/`Cancel` 전에 끝낸다. 이때 `m_Input`·`m_IslandJoints/Frames/Nodes`·Submit snapshot이 남아 있어 기존 부호·그룹·`LabelPatchIslands`를 그대로 계산할 수 있다.
+   - fallback 횟수와 사유를 로그로 남겨 측정에서 GPU 전용 요청과 구분한다.
+6. **ownership 입력 준비는 순서를 지켜 유지한다.**
+   - snapshot·부호 준비(`GraphTriangles.Signs/Available/Patch`)는 그대로 둔다.
+   - GPU 또는 CPU 섬 표가 확정된 뒤 그 표로 `GraphTriangles.Sides`를 채운다.
+   - `Crossings`·`NestedCrossings` 준비는 oracle 생략 여부와 무관하게 유지한다.
+7. **GPU 섬 판정과 GPU classify 채택은 별개다.**
+   - `ownerReady` 요청은 기존처럼 `forceCpu`로 CPU 표 업로드 경로를 쓴다. 이는 CPU oracle 재실행과 다르다.
+   - 그 밖의 요청도 기존 조건(보정 전후 섬 구조 일치, override로 표현 가능, 변경 섬 ≤ 64)을 통과해야 GPU classify를 쓴다.
+8. **거리 부호 경계 차이는 검출하지 않는 위험으로 남긴다.**
+   - `IslandDistanceCS`(GPU)와 `prepareSigns`(CPU 재스키닝)는 ±1e-5 근처에서 부호가 다를 수 있다. oracle이 없으면 이 차이를 알 수 없다.
+   - 이번 범위에서는 fallback 기준을 늘리지 않는다. 대신 GO-4에서 같은 장면을 `-island-gpu 1`(비교 모드)로 돌려 불일치 횟수를 함께 기록한다.
+9. **CPU 점수 진단은 점수가 없으면 건너뛴다.**
+   - non-quiet MI2 로그의 `island.Scores[0]` 접근과 대표 joint 진단을 점수가 빈 섬에서 생략한다.
+   - 섬 수·Body·SideDefault·fallback 사유 로그는 남긴다.
+10. **섬 단계 GPU 타이머를 하나 추가한다.**
+    - `IslandDistanceCS`부터 `IslandVoteCS` resolve까지를 `CutPerf::Gpu` 한 쌍으로 잰다. 이름은 `Island-gpu`로 하고 `-whole` 접미사를 쓰지 않아 `gpu_sum_ms` 이중 합산을 막는다.
+    - `Tools/CutPerf/Run-CutPerf.ps1` CSV와 요약에 `Island-gpu` 열을 추가한다.
+
+## 인터페이스 골격
+```cpp
+// SkeletalPatchJob::Submit (옵션 해석)
+m_IslandCompare = islandGpu != 0 || islandVerify != 0;           // CPU oracle 계산·비교
+m_IslandGpu     = m_IslandCompare || islandGpuOnly != 0;         // GPU dispatch
+m_ConsumeGpu    = islandGpu != 0 || islandGpuOnly != 0;          // GPU 결과 채택
+m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생략
+
+// DiagnoseIslands
+//   부호·snapshot 준비 (항상)
+//   if (m_IslandGpuOnly && BuildIslandsFromGpu(임시 mirror) 성공) 반영
+//   else LabelPatchIslands(...) (+ m_IslandCompare면 기존 비교)
+//   확정된 섬 표로 GraphTriangles.Sides, Crossings 준비
+```
+- 함수 이름은 구현 단계에서 주변 이름에 맞춰 정한다. 새 함수에는 한글 역할 주석을 단다.
+
+## 단계 (시간은 범위 기반 추정)
+| 단계 | 내용 | 예상 |
+| --- | --- | --- |
+| GO-1 | 옵션 `-island-gpu-only`, 내부 플래그 분리. 새 옵션 0이면 동작 불변 | 구현 10~20분 + 리뷰 2~5분 |
+| GO-2a | `DiagnoseIslands`에서 부호 준비 / oracle / 비교 / Sides·Crossings 준비를 함수 단위로 분리(동작 불변) | 20~40분 + 리뷰 |
+| GO-2b | GPU readback으로 독립 mirror 구성, 검사 순서, 채택 조건, `m_ClassifyGpuReady` | 20~40분 + 리뷰 |
+| GO-2c | fallback 사유 로그, MI2 진단 가드 | 15~30분 + 리뷰 |
+| GO-3 | `Island-gpu` 타이머, 러너 CSV·요약 열 | 10~20분 + 리뷰 |
+| GO-4 | Release 빌드, 검증, 측정, 이 문서에 기록 | 빌드 1~5분, 측정 runner 1회 약 3~4분 × 조합 수 |
+- 각 단계는 약 300줄 이내에서 멈추고, 새 Codex 실행으로 구현, 다른 Codex 실행으로 리뷰한다.
+- 디스크 여유가 작아 빌드는 Release만 한다. Debug 빌드를 건너뛴 사실은 기록한다.
+- Geometry를 건드리지 않으므로 PlaneSlicerTests는 필요 없다. LatticeTopologyTests는 GO-2b 뒤 한 번 돌린다.
+
+## 완료 조건
+- 기존 세 조합(off, `-island-gpu 1`, verify)의 동작과 로그가 바뀌지 않는다.
+- `-island-gpu-only 1`에서 정상 요청은 `LabelPatchIslands`를 호출하지 않는다(로그로 확인).
+- Xbot 1차/2차·CesiumMan 1차/2차에서 gpu-only와 off의 게시 결과(body 수·cap 수·uncapped 거부 여부)가 같다. 다르면 사유를 기록한다.
+- `-island-gpu-k 1`로 미수렴을 일으키면 CPU fallback으로 게시되고 사유가 로그에 남는다. ownerReady 요청도 게시된다.
+- 같은 장면의 `-island-gpu 1` 비교 모드 불일치 횟수를 기록한다.
+- off vs gpu-only의 CPU 판정 시간(LabelPatchIslands 또는 GPU mirror 구성 + RelabelCapLoops)과 `Island-gpu` 시간을 n=3으로 기록한다.
