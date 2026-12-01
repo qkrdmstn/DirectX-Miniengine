@@ -63,7 +63,7 @@
 - MACOMP(`CrossingSnapshot::Analyze`, `-ma-loop-diag 1`)는 CPU 예측으로 1e-5 경계에서 GPU와 몇 개 다를 수 있다. `inRect`는 추출 사각형 기준(패치 절단은 무한 평면)이며 성능 측정 때 끈다.
 
 **D4. 관절 anchor로 조각의 주인을 정하고, 관절 없는 분리 조각은 독립 Static으로 떨어뜨린다.**
-- 예외(CA-4f 결정 3, 2026-12-01): 패치 노드 삼각형 16개 미만인 독립 후보는 A에 합친다. 자세한 규칙은 [CutAnyDirectionIndependent.md](CutAnyDirectionIndependent.md).
+- 예외(CA-4f 결정 3·6, 2026-12-01): 패치 노드 삼각형 16개 미만인 독립 후보는 A에 합친다. 미귀속 성분이 어떤 joint의 home(지배 면적 최대 성분)이면 관절 있는 조각으로 보고 A 또는 가장 깊은 B_i에 귀속하며, 어떤 joint의 home도 아닌 성분만 독립이다. 자세한 규칙은 [CutAnyDirectionIndependent.md](CutAnyDirectionIndependent.md).
 - 연결 판정
   - 절단 뒤 연결 그래프를 만든다. 노드는 현재 mask를 반영한 원본 잔여 삼각형과 이번 결과 조각이다.
   - 연결은 welded-edge와 provenance 접합 변으로 잇고, 실제로 잘린 연결만 제거한다.

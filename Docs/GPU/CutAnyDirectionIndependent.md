@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4f1(ce0432b5)·CA-4f2 완료, 다음 CA-4f3
+﻿상태: 진행 중 — CA-4f1(ce0432b5)·CA-4f2(b7b93834) 완료, 결정 6 개정(home 규칙), 다음 CA-4f2b
 
 # CA-4f/4g 독립 조각과 P=0 게시 결정
 
@@ -16,7 +16,7 @@
 3. **작은 조각 예외(D4 예외, 상위 문서에도 기록):** 패치 노드 삼각형(원본 잔여 + side 노드, cap 제외) 16개 미만인 독립 후보는 A에 합친다. 상수 하나, `MAOWN indep=` 로그에 합친 수를 남긴다.
 4. **굽기 pose는 요청 시점에 고정한다:** 독립 body는 요청 snapshot의 `JointsAtCut`만으로 만든 고정 팔레트(attach 보정 없음)로 게시 프레임에 굽는다. 지연 굽기 상태는 두지 않는다. 게시 프레임에 굽기 준비(PG ready 등)가 안 되면 그 요청은 장면 불변 거절(`indep bake not ready`)로 끝낸다. 굽기 후 Attachment 없음, `WorldIndependent`.
 5. **충돌:** `BuildDetachedCollision`의 kdop 생성을 "선택 section·component-local 위치 → AggregateGeom" 함수로 분리해 재사용한다. 충돌 사유는 굽기 뒤에 `detached kdop`으로 설정한다(`BakePatchSkin`의 `node attached` 초기화보다 뒤). 실패 시 1 mm bounds box, 그것도 실패하면 충돌 없이 게시하고 `MASTAT collision=unavailable`을 남긴다.
-6. **B 없는 큰 성분은 Static이다(D4):** loop가 P를 감싸지 않으면 P는 분리되지 않고 그 성분은 독립 Static이 된다(관절 constraint는 남는다). weight·지배 joint로 B로 승격하지 않는다.
+6. **"관절 없는 조각"은 관절의 집(home)이 아닌 조각이다(2026-12-01 개정, CA-4f2 측정 근거):** loop로 이미 A·B_i에 귀속된 성분은 그대로 둔다. 미귀속 후보 성분마다, 이번 절단 성분 중 어떤 joint J의 지배 삼각형 면적이 가장 큰 성분(J의 home)인지 본다. 어떤 J의 home이면 관절이 있는 조각이다: J가 어느 B_i subtree에도 없으면 A, 있으면 J를 포함하는 가장 깊은 B_i에 귀속한다. 여러 owner의 home이면 지배 면적이 가장 큰 owner를 쓴다. root anchor를 가진 성분은 A다. 어떤 joint의 home도 아닌 성분만 독립 Static이다(예: 길이 방향으로 떨어진 허벅지 조각). 새 B나 break는 만들지 않는다(loop가 P를 감싸지 않으면 P는 분리되지 않는다). 근거: Xbot 03에서 독립으로 잡힌 몸통 표면(1945 tris, Spine1 지배·Spine2 자식 anchor)과 팔 표면이 관절 조각이었다.
 7. **분기 기준은 body 수가 아니라 계획이다:** 각 body에 종류(A / B_i(break 있음) / 독립)를 두고, 단일·다중 경로 선택과 불변식은 "break 수 = B 수", "body 수 = 1 + B 수 + 독립 수"로 쓴다. 바꿀 곳: `PrepareOwnership`(dedup/body 수, nested `Breaks+1` 검사), triangle-/loop-side body 범위, snapshot·attachment·remain-length 배열, `FinishCutResult`의 `m_BodySides.size()!=2` 분기, `PrepareMultiBodies`/`PrepareMultiPublication`, `BuildNestedDetachRecords`(B에만 record).
 8. **P=0 게시는 break 없는 다중 게시 상태다:** 최종 B가 0개면 `QueueBreaks`를 생략하고 `Update`가 "no-break publish" 상태를 직접 처리한다(`ConsumeMultiBreak`의 break 대기 분기를 우회). 요청 시점 rig/topology 세대를 저장해 게시 직전 같은지 확인하고(다르면 Stale 거절), 게시 전후 constraint 수 변화 0을 검사한다. mask 1회, detach record 0개, HUD clear·`MASTAT outcome=published reason=Published breaks=0`을 기존과 같게 남긴다.
 9. **P=0의 A:** attach node는 스켈레톤 루트 joint, 새 Frozen 없음 + 기존 detach 이력의 Frozen 보존(`ApplyRecutDetachHistory` 경로 그대로).
@@ -29,6 +29,7 @@
 | --- | --- | --- |
 | CA-4f1 | `-ma-indep` 옵션, `ComponentOwnership` 독립 body 계획(패치 노드 판정·16 임계) + CPU 테스트. 진단(`MAOWN indep=` 성분별 패치 노드·삼각형 수)만, `PrepareOwnership`는 아직 소비 안 함 | CPU, 회귀 8/8, CutAnywhere on/nested 결과 불변, Xbot shell 가설 측정 |
 | CA-4f2 | body 종류 표와 결정 7의 분기·불변식 전환, 독립 body snapshot(요청 pose 고정), 게시 연결(굽기 전 단계까지, 독립 body는 숨긴 채 장면 불변 거절 `indep publish pending`) | B가 있는 사례(셀 03 등)에서 body 종류·수 로그, 장면 불변 |
+| CA-4f2b | 결정 6 home 규칙(순수 함수 + CPU 테스트, AnchorClassify 지배 joint 캐시 사용), `MAOWN home=` 진단 | Xbot 01/02/03 독립 수 감소(몸통·팔 표면이 A/B로), CesiumMan 04 성분 1은 A, 회귀 8/8, owner·nested 불변 |
 | CA-4f3 | 결정 4·5: 게시 프레임 굽기·Attachment 해제·kdop·SyncBodies 등록, pending 거절 해제 | 독립 조각 수·삼각형 수, body handle 유효, 2초 뒤 낙하 ≥1 cm·바닥 접촉, 굽기 전후 정점 최대 오차 ≤1 mm, 다중 독립 ComponentId 유일 |
 | CA-4g1 | 사후 P=0(04, 07#2, 08#3): 결정 8 | 세 칸 게시, constraint 변화 0, 실패·stale 주입 시 장면 불변 |
 | CA-4g2 | 사전 P=0(06): 결정 9·10 | 06 게시, 회귀 8/8, 조건 7 diff 0 |
