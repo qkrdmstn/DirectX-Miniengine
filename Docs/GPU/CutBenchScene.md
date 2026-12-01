@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — 결정 문서 cdc45793, CB-1a dda9bca1, CB-1b 완료(이 커밋), 다음 CB-2a
+﻿상태: 보관 — CB-1a dda9bca1, CB-1b 489f729b, CB-2a(이 커밋) 완료. 사용자 지시(2026-12-02)로 CA 전체 완료 뒤 CB-2b부터 재개
 
 # 절단 경로 전체 성능 측정 씬 결정
 
@@ -159,3 +159,8 @@
   - `BUILD config=Release commit=dda9bca1 dirty=1`
 - 창 클라이언트 크기는 화면 크기에 맞춰 줄어든다. 렌더 해상도는 기본 1920×1080이다. 결과 비교 때는 render 값을 기준으로 본다.
 - `pch.h`의 `NOGDI` 때문에 주사율 조회(`RefreshHz`)는 `Scene/CutPerfMachine.cpp`에 두었다. 커밋 정보는 `Tools/GenBuildInfo.ps1` 프리빌드가 `$(IntDir)BuildInfo\BuildInfo.h`에 만든다.
+
+## CB-2a 검증 (2026-12-02)
+- `Tools/CutPerf/CutCases.ps1`로 `$Unit`·`$Diag`·`$Cells`·`Get-PlaneText`·`New-PlaneList`·`New-CaseTable` 이동. 리뷰 must/should 0.
+- 이동 후 CutAnywhere owner 21건이 CA-4f2 기준과 사례별로 같다(PASS 14, FAIL 2, REJ 4, 기대 거절 1).
+- CB-2b 메모: 호출자가 `$PSScriptRoot`를 따옴표 경로로 치환할 때 경로의 `'`는 `''`로 이스케이프한다. Pack-CutPerf에 `CutCases.ps1`·`Run-CutBench.ps1` 복사를 추가한다.
