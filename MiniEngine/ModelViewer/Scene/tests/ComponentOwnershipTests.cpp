@@ -44,7 +44,7 @@ static void CheckFailure(const ComponentOwnership::Input& in, const char* reason
     Check(!r.Valid && r.Fallback == reason && r.ComponentBody.empty() && r.NodeBody.empty()
         && r.LoopBody.empty() && r.IndepAsA.empty() && r.NotSeparated.empty()
         && r.RemovedDedupP.empty() && r.NestedToDedup.empty()
-        && r.IndependentBodies.empty() && r.MergedSmall.empty());
+        && r.IndependentBodies.empty() && r.MergedSmall.empty() && r.HomeJoints.empty());
 }
 
 // 순수 변환이 원본 오프셋, side 순서와 cap의 빈 칸을 보존하는지 검사한다.
@@ -391,11 +391,92 @@ static void CheckBodyKinds()
     Check(!ValidateBodyPlan({ BodyKind::A, BodyKind::Independent, BodyKind::B }, 1, 3));
 }
 
+// 몸통·팔 표면의 home과 길이 방향 조각 및 실제 B 집합의 차이를 검사한다.
+static void CheckHomeRule()
+{
+    // 0=A, 1/2=loop 소유, 3=몸통 표면, 4=팔 표면, 5=슬리버, 6=root, 7=동점 패자다.
+    ComponentOwnership::Input in;
+    in.GraphValid = in.PlanIndependent = true;
+    in.A = 0;
+    in.Comp = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    in.Area.assign(8, 1);
+    in.RootAnchorComps = { 0, 1, 6 };
+    in.LoopComp = { { 10, { 0, 1 } }, { 20, { 1, 2 } } };
+    in.Cuts = { { 10, UINT32_MAX, { { 10, 1, 0 } } }, { 20, 10, { { 20, 2, 1 } } } };
+    in.DedupP = { 10 };
+    in.ChildRoots = { { 10, 2 }, { 20, 3 } };
+    in.Parents = { UINT32_MAX, 0, 1, 2, 3, 2, 0 };
+    in.PatchTriangleCounts.assign(8, 16);
+    in.OriginalTriangleCounts.assign(8, 0);
+    in.DominatedArea = { { { 6, 4 } }, {}, {}, { { 1, 10 } },
+        { { 4, 9 } }, { { 1, 1 }, { 4, 1 } }, { { 5, 10 } }, { { 6, 4 } } };
+    auto r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody == std::vector<uint32_t>({ 0, 1, 1, 0, 1, 0, 0, 0 }));
+    Check(r.HomeJoints.at(3) == std::vector<uint32_t>{ 1 });
+    Check(r.HomeJoints.at(4) == std::vector<uint32_t>{ 4 });
+    Check(r.HomeJoints.at(6) == std::vector<uint32_t>{ 5 });
+    Check((r.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 5, 2 }, { 7, 3 } }));
+    Check(r.NodeBody[4] == 1 && r.LoopBody.at(20)[1] == 1);
+    in.DominatedArea[5][4] = 9;
+    Check(ComponentOwnership::Build(in).HomeJoints.at(4) == std::vector<uint32_t>{ 4 });
+
+    // nested 계획에서는 팔 joint를 포함하는 가장 깊은 B로만 바뀐다.
+    in.BodyP = { 10, 20 };
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[1] == 1 && r.ComponentBody[2] == 2 && r.ComponentBody[4] == 2);
+    Check(r.ComponentBody[6] == 0 && !r.HomeJoints.count(1));
+    Check((r.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 5, 3 }, { 7, 4 } }));
+
+    // owner 면적 합계의 동점은 낮은 body이며 home 아닌 joint의 면적은 투표하지 않는다.
+    in.DominatedArea[3][2] = 10;
+    in.DominatedArea[3][4] = 8;
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[3] == 0);
+    in.DominatedArea[3][2] = 11;
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[3] == 1);
+    in.Parents.push_back(0);
+    in.DominatedArea[3][7] = 2;
+    Check(ComponentOwnership::Build(in).ComponentBody[3] == 0);
+    in.DominatedArea[3].erase(7);
+
+    // home은 패치 없는 성분도 포함하고 root 후보는 home 없이도 A에 남는다.
+    in.PatchTriangleCounts[0] = 0;
+    in.DominatedArea[0][1] = 20;
+    in.DominatedArea[3].erase(2);
+    in.DominatedArea[6].clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && !r.HomeJoints.count(3) && r.HomeJoints.at(6).empty());
+    Check(r.IndependentBodies.front()[0] == 3 && r.ComponentBody[6] == 0);
+    in.PatchTriangleCounts[3] = 15;
+    Check(ComponentOwnership::Build(in).MergedSmall == std::vector<uint32_t>{ 3 });
+
+    // home 귀속은 loop 없는 B를 새로 분리하지 않으며 옵션 off는 home 입력을 무시한다.
+    in.Cuts[1].Loops.clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.RemovedDedupP == std::vector<uint32_t>{ 20 });
+    in.PlanIndependent = false;
+    const auto off = ComponentOwnership::Build(in);
+    Check(off.HomeJoints.empty());
+    in.DominatedArea.clear();
+    CheckExistingIdentity(off, ComponentOwnership::Build(in));
+
+    // 잘못된 면적과 부모 순환은 부분 home 표를 노출하지 않고 거절한다.
+    in.PlanIndependent = true;
+    in.DominatedArea.resize(in.Area.size());
+    in.DominatedArea[4][4] = -1;
+    CheckFailure(in, "invalid-home-input");
+    in.DominatedArea[4][4] = 1;
+    in.Parents[0] = 4;
+    CheckFailure(in, "invalid-home-input");
+}
+
 // 기본 및 nested 소유권과 독립 계획 및 잘못된 입력의 요청 단위 폴백을 검사한다.
 int main() try
 {
     // 변환과 저장 입력 및 방어 경계를 먼저 검사한다.
     CheckBodyKinds();
+    CheckHomeRule();
     CheckConversions();
     CheckStoredInput();
     CheckDefenses();
@@ -491,7 +572,7 @@ int main() try
     Check(ComponentOwnership::Build(in).Fallback == "invalid-area");
 
     // 모든 검사 성공을 표준 출력과 종료 코드로 알린다.
-    std::puts("ComponentOwnershipTests PASS (shells, deepest, nested, non-P, independent, notSeparated, root-child, A, fallback)");
+    std::puts("ComponentOwnershipTests PASS (shells, deepest, nested, non-P, independent, home, notSeparated, root-child, A, fallback)");
     return 0;
 }
 catch (const std::exception& e)

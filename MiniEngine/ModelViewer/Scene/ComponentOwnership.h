@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <set>
@@ -14,7 +15,7 @@ enum class BodyKind { A, B, Independent };
 // A와 break를 가진 B 뒤에 독립 슬롯을 붙인다.
 std::vector<BodyKind> BuildBodyKinds(uint32_t breaks, uint32_t independent);
 // 종류별 수와 실제 break·body 수가 결정 7을 만족하는지 검사한다.
-bool ValidateBodyPlan(const std::vector<BodyKind>& kinds, size_t breaks, size_t bodies);
+bool ValidateBodyPlan(const std::vector<BodyKind>& kinds, std::size_t breaks, std::size_t bodies);
 struct Cut
 {
     uint32_t P = UINT32_MAX, ParentP = UINT32_MAX; // ParentP는 가장 가까운 후보 P, 없으면 MAX이다.
@@ -32,9 +33,12 @@ struct Input
     std::vector<Cut> Cuts; // dedup과 nested 후보의 합집합이며 P는 유일하다.
     std::vector<uint32_t> DedupP; // 이 순서의 i번째 P에 body i+1을 고정한다.
     std::vector<uint32_t> BodyP; // 비어 있지 않으면 nested 계획 순서의 P마다 독립 body를 배정한다.
-    bool PlanIndependent = false; // 기존 소유권 표는 유지하고 독립 body 계획만 추가한다.
+    bool PlanIndependent = false; // home 입력이 있으면 재귀속하고 남은 후보의 독립 body를 계획한다.
     std::vector<uint32_t> PatchTriangleCounts; // 성분별 패치 노드 삼각형 수이며 cap은 제외한다.
     std::vector<uint32_t> OriginalTriangleCounts; // 성분별 원본 잔여 수이며 side 수와 합쳐 크기를 판정한다.
+    std::vector<std::map<uint32_t, double>> DominatedArea; // 전체 성분별 joint 지배 rest 면적이다.
+    std::vector<uint32_t> Parents; // joint 노드의 부모이며 루트는 MAX이다.
+    std::map<uint32_t, uint32_t> ChildRoots; // 실제 body 계획에 쓸 P별 자식 subtree root이다.
 };
 struct Result
 {
@@ -47,6 +51,7 @@ struct Result
     std::map<uint32_t, uint32_t> NestedToDedup; // nested P -> 가장 가까운 dedup 조상 P
     std::vector<std::array<uint32_t, 2>> IndependentBodies; // 성분 번호, A/B 뒤의 예정 body 번호
     std::vector<uint32_t> MergedSmall; // 패치 노드는 있지만 임계 미만이어서 A에 남길 성분
+    std::map<uint32_t, std::vector<uint32_t>> HomeJoints; // 재귀속 후보별 home joint이며 root 강제 A는 빈 목록도 가능하다.
 };
 struct TriangleCounts
 {

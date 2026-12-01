@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4f1(ce0432b5)·CA-4f2(b7b93834) 완료, 결정 6 개정(home 규칙), 다음 CA-4f2b
+﻿상태: 진행 중 — CA-4f1(ce0432b5)·CA-4f2(b7b93834)·CA-4f2b(이 커밋) 완료, 다음 CA-4f3
 
 # CA-4f/4g 독립 조각과 P=0 게시 결정
 
@@ -29,7 +29,7 @@
 | --- | --- | --- |
 | CA-4f1 | `-ma-indep` 옵션, `ComponentOwnership` 독립 body 계획(패치 노드 판정·16 임계) + CPU 테스트. 진단(`MAOWN indep=` 성분별 패치 노드·삼각형 수)만, `PrepareOwnership`는 아직 소비 안 함 | CPU, 회귀 8/8, CutAnywhere on/nested 결과 불변, Xbot shell 가설 측정 |
 | CA-4f2 | body 종류 표와 결정 7의 분기·불변식 전환, 독립 body snapshot(요청 pose 고정), 게시 연결(굽기 전 단계까지, 독립 body는 숨긴 채 장면 불변 거절 `indep publish pending`) | B가 있는 사례(셀 03 등)에서 body 종류·수 로그, 장면 불변 |
-| CA-4f2b | 결정 6 home 규칙(순수 함수 + CPU 테스트, AnchorClassify 지배 joint 캐시 사용), `MAOWN home=` 진단 | Xbot 01/02/03 독립 수 감소(몸통·팔 표면이 A/B로), CesiumMan 04 성분 1은 A, 회귀 8/8, owner·nested 불변 |
+| CA-4f2b | 결정 6 home 규칙 구현(완료): 순수 함수 + CPU 테스트, AnchorClassify 지배 joint 캐시 사용, `MAOWN home comps=` 진단 | CPU 3종 PASS; Xbot 01/02/03 독립 수 감소(몸통·팔 표면이 A/B로), CesiumMan 04 성분 1은 A, 회귀 8/8, owner·nested 불변 — 측정 절 참고 |
 | CA-4f3 | 결정 4·5: 게시 프레임 굽기·Attachment 해제·kdop·SyncBodies 등록, pending 거절 해제 | 독립 조각 수·삼각형 수, body handle 유효, 2초 뒤 낙하 ≥1 cm·바닥 접촉, 굽기 전후 정점 최대 오차 ≤1 mm, 다중 독립 ComponentId 유일 |
 | CA-4g1 | 사후 P=0(04, 07#2, 08#3): 결정 8 | 세 칸 게시, constraint 변화 0, 실패·stale 주입 시 장면 불변 |
 | CA-4g2 | 사전 P=0(06): 결정 9·10 | 06 게시, 회귀 8/8, 조건 7 diff 0 |
@@ -43,6 +43,14 @@
 - `-ma-indep 0`: 회귀 8/8, CutAnywhere on/nested/off가 CA-4e4b(`8334a359`)와 같다.
 - Static 동등성 비교(상위 CA-7a: 같은 평면·요청 pose·연속 절단, 연결 성분 정규화)에서 작은 조각 A 합침 차이를 보고한다.
 - 기본값 전환(`-ma-indep`·`-ma-nested`·owner)은 CA-7b에서 한다.
+
+## CA-4f2b 구현 근거
+
+- `ComponentOwnership::ApplyHomes`는 전체 그래프 성분의 joint별 지배 rest 면적으로 home을 구한다. home 동점은 낮은 성분 번호, owner 합계 동점은 낮은 body 번호다. loop 소유 성분은 보존하며 미귀속 패치 후보만 root-anchor 우선 A 또는 home joint의 면적 합계가 가장 큰 기존 A/B로 재귀속한다. home 없는 후보만 기존 크기 임계로 독립 계획에 남긴다.
+- `PrepareOwnership`은 AnchorClassify 캐시의 지배 joint·rest 면적을 원본 잔여와 패치 side의 원본 삼각형에서 모으고, 실제 body 계획의 dedup/nested P별 자식 root와 부모 표를 전달한다. loop 기반 Missing 판정은 home으로 되살리지 않는다. `-ma-indep 0`은 추가 입력·계산을 건너뛴다.
+- `-ma-loop-diag`의 기존 Quiet 조건 아래 `MAOWN home comps=[c:owner:joints..] indep=[c..]`를 남긴다. owner는 기존 body 번호(A=0), indep는 작은 조각 합침 뒤 독립 body가 남은 성분이다.
+- CPU 헤더의 C++14 `cl` 명령으로 ComponentOwnership·AnchorClassify·PostCutGraph 테스트 PASS(출력은 `%TEMP%`의 각 헤더 지정 폴더). Xbot-03형 몸통/팔, home 없는 슬리버, home/owner 동점, owner별 면적 합산, root 강제 A, loop 소유 보존, nested/dedup 집합, 옵션 off 및 잘못된 입력을 검사했다. MSBuild·GPU 실행·회귀 8/8은 수행하지 않았다.
+- CA-4f2 리뷰 nit인 `ComponentOwnership.h`의 `<cstddef>`·`std::size_t`를 반영했다.
 
 ## CA-4f2 구현 근거
 
@@ -68,4 +76,12 @@
 - Release 빌드 61초(Opus 직접, Codex 샌드박스가 PowerShell 거부). 회귀 8/8 PASS.
 - CutAnywhere owner·nested: CA-4f1과 id·class·outcome·reason·attempt·uncapped·SKINSTALE 동일(14/2/4).
 - indep(+nested): PASS 5·FAIL 3·REJECTED 12·CRASH 0. 바뀐 칸은 모두 `indep publish pending` 거절이다: Xbot 01~08 전부(Xbot은 패치 성분 독립 조각이 항상 생김), CesiumMan 07/08 연속(앞 요청이 거절되어 이후 요청 장면이 달라짐), CesiumMan 10 주입2 재시도. 추가 FAIL 1은 CesiumMan 10(게시 기대). CesiumMan 03은 독립 0개라 그대로 게시. 예: `MAINDEP bodies=3 kinds=[A B Independent] tris=[0:262 1:187 2:45]`.
-- 리뷰 nit(ComponentOwnership.h `<cstddef>`·`std::size_t`)는 CA-4f3에서 반영.
+- 리뷰 nit(ComponentOwnership.h `<cstddef>`·`std::size_t`)는 CA-4f2b에서 반영.
+
+## CA-4f2b 측정 (2026-12-01, %TEMP%\CA4f2b-Verify)
+- Release 빌드 PASS, 회귀 8/8 PASS. owner·nested 21건 결과가 CA-4f2와 사례별로 같다(PASS 14, FAIL 2, REJ 4, 기대 거절 1).
+- indep: PASS 5→7, FAIL 3→2, REJ 12→11. Xbot 01과 CesiumMan 10은 이제 게시된다.
+- 독립 몸체 수: Xbot 01 7→0(게시), Xbot 02 9→3, Xbot 03 10→5. 몸통·팔 표면이 A/B로 들어갔다.
+- 남은 `indep publish pending`: Xbot 02~08. CA-4f3(bake·kdop·게시)에서 해소한다.
+- CesiumMan 04·06과 07/08 연속 절단의 일부 요청은 home 규칙 뒤 `P=0 pending`이 됐다. 독립 조각이 A로 귀속되면서 P=0 경로로 넘어간 것으로, CA-4g1 대상이다.
+- Xbot 09/10의 `MI4h1 transformed selection mismatch` FAIL은 owner·nested에도 있는 기존 실패다.

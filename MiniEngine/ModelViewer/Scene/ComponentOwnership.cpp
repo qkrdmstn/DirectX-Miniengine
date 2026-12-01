@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace ComponentOwnership
 {
@@ -16,7 +17,7 @@ std::vector<BodyKind> BuildBodyKinds(uint32_t breaks, uint32_t independent)
 }
 
 // A/B/독립 순서와 결정 7의 두 불변식을 함께 검사한다.
-bool ValidateBodyPlan(const std::vector<BodyKind>& kinds, size_t breaks, size_t bodies)
+bool ValidateBodyPlan(const std::vector<BodyKind>& kinds, std::size_t breaks, std::size_t bodies)
 {
     // A는 첫 슬롯 하나뿐이며 B 뒤에는 독립 body만 허용한다.
     if (kinds.empty() || kinds.front() != BodyKind::A || kinds.size() != bodies) return false;
@@ -59,6 +60,74 @@ TriangleCounts CountTriangles(const std::vector<uint32_t>& comp, uint32_t compon
         ++values.at(comp[node]);
     }
     return counts;
+}
+
+// 전체 성분의 joint별 home을 구하고 미귀속 패치 후보만 기존 A/B로 돌려보낸다.
+static bool ApplyHomes(const Input& in, const std::vector<uint32_t>& bodyP, Result& result)
+{
+    // 성분 번호 순회와 엄격한 면적 비교로 home 동점은 낮은 성분에 둔다.
+    if (in.DominatedArea.size() != in.Area.size()) return false;
+    std::map<uint32_t, std::pair<uint32_t, double>> homes;
+    for (uint32_t comp = 0; comp < in.DominatedArea.size(); ++comp)
+        for (const auto& joint : in.DominatedArea[comp])
+        {
+            if (joint.first >= in.Parents.size() || !std::isfinite(joint.second) || joint.second < 0)
+                return false;
+            if (joint.second == 0) continue;
+            auto at = homes.find(joint.first);
+            if (at == homes.end() || joint.second > at->second.second)
+                homes[joint.first] = { comp, joint.second };
+        }
+
+    // 실제 선택한 B의 자식 root만 등록하므로 dedup에서 제외된 nested P는 owner가 아니다.
+    std::map<uint32_t, uint32_t> childBodies;
+    for (uint32_t b = 0; b < bodyP.size(); ++b)
+    {
+        const auto child = in.ChildRoots.find(bodyP[b]);
+        if (child == in.ChildRoots.end() || child->second >= in.Parents.size()
+            || !childBodies.emplace(child->second, b + 1).second) return false;
+    }
+
+    // joint에서 위로 처음 만나는 자식 root가 가장 깊은 B이며 없으면 A이다.
+    std::vector<std::map<uint32_t, double>> votes(in.Area.size());
+    std::vector<std::vector<uint32_t>> joints(in.Area.size());
+    for (const auto& home : homes)
+    {
+        uint32_t owner = 0, node = home.first;
+        for (std::size_t step = 0; node != UINT32_MAX; ++step)
+        {
+            if (node >= in.Parents.size() || step >= in.Parents.size()) return false;
+            const auto body = childBodies.find(node);
+            if (!owner && body != childBodies.end()) owner = body->second;
+            node = in.Parents[node];
+        }
+        votes[home.second.first][owner] += home.second.second;
+        joints[home.second.first].push_back(home.first);
+    }
+
+    // loop 소유 성분은 건드리지 않고 home 없는 패치 후보에만 독립 임계를 남긴다.
+    std::vector<uint32_t> remaining;
+    for (uint32_t comp : result.IndepAsA)
+    {
+        if (!in.PatchTriangleCounts[comp] || (joints[comp].empty() && !in.RootAnchorComps.count(comp)))
+        {
+            remaining.push_back(comp);
+            continue;
+        }
+        uint32_t owner = 0;
+        double largest = -1;
+        for (const auto& vote : votes[comp])
+            if (vote.second > largest)
+            {
+                owner = vote.first;
+                largest = vote.second;
+            }
+        if (in.RootAnchorComps.count(comp)) owner = 0;
+        result.ComponentBody[comp] = owner;
+        result.HomeJoints.emplace(comp, std::move(joints[comp]));
+    }
+    result.IndepAsA.swap(remaining);
+    return true;
 }
 
 // 계층과 loop 입력을 검증해 P별 소유권 표를 만들고 선택적으로 독립 body 계획을 덧붙인다.
@@ -172,7 +241,11 @@ Result Build(const Input& in)
     for (size_t i = 0; i < bodyP.size(); ++i)
         if (!bodyOwned[i + 1]) r.RemovedDedupP.push_back(bodyP[i]);
 
-    // 기존 표는 그대로 두고 성분 번호 순서로 A/B 슬롯 뒤의 독립 body만 계획한다.
+    // loop 기반 Missing 판정은 보존하며 home 귀속으로 새 B나 break를 만들지 않는다.
+    if (in.PlanIndependent && !in.DominatedArea.empty() && !ApplyHomes(in, bodyP, r))
+        return Fail("invalid-home-input");
+
+    // home 귀속 뒤 남은 후보를 성분 번호 순서로 A/B 슬롯 뒤에 계획한다.
     if (in.PlanIndependent)
         for (uint32_t comp : r.IndepAsA)
         {

@@ -6972,7 +6972,14 @@ namespace Viewer
             input.Area.assign(stored.Graph.CompSize.size(), 0.0);
             input.PlanIndependent = g_MAIndependent;
             std::vector<bool> alive;
-            if (input.PlanIndependent) alive.assign(input.Comp.size(), false);
+            if (input.PlanIndependent)
+            {
+                alive.assign(input.Comp.size(), false);
+                input.DominatedArea.resize(input.Area.size());
+                input.Parents = m_Job.m_Parents;
+                const auto& selectedCuts = nested ? stored.NestedCuts : stored.DedupCuts;
+                for (const auto& cut : selectedCuts) input.ChildRoots[cut.Parent] = cut.Child;
+            }
             const uint32_t originalCount = uint32_t(stored.GraphTriangles.size());
             const auto& cache = GetAnchorCache(*m_Job.m_Input->GetSource(), originalCount);
             for (uint32_t t = 0; t < originalCount; ++t)
@@ -6984,8 +6991,15 @@ namespace Viewer
                     const uint32_t comp = input.Comp.at(node);
                     if (comp != UINT32_MAX) input.Area.at(comp) += cache.Area.at(t);
                     if (input.PlanIndependent)
+                    {
+                        // 살아 있는 원본 삼각형과 남은 패치 side만 독립 조각 후보로 표시한다.
                         alive.at(node) = stored.GraphTriangles[t].Available
                             && (patch == UINT32_MAX || (stored.GraphTriangles[t].Sides & (1u << side)) != 0);
+
+                        // 패치 side도 원본 삼각형의 지배 joint와 rest 면적을 사용한다.
+                        if (alive.at(node) && comp != UINT32_MAX && cache.Joint.at(t) != UINT32_MAX)
+                            input.DominatedArea.at(comp)[cache.Joint[t]] += cache.Area.at(t);
+                    }
                 }
             }
 
@@ -7043,6 +7057,18 @@ namespace Viewer
                 }
                 PatchLog("MAOWN indep=%zu merged=%zu comps=[%s] shellNoPatch=%zu\n",
                     plan.IndependentBodies.size(), plan.MergedSmall.size(), components.c_str(), shellNoPatch);
+
+                // 재귀속 후보의 owner와 home joint 및 임계 적용 뒤 남은 독립 성분을 기록한다.
+                std::string homes, independent;
+                for (const auto& home : plan.HomeJoints)
+                {
+                    homes += (homes.empty() ? "" : ",") + std::to_string(home.first)
+                        + ":" + std::to_string(plan.ComponentBody[home.first]);
+                    for (uint32_t joint : home.second) homes += ":" + std::to_string(joint);
+                }
+                for (const auto& body : plan.IndependentBodies)
+                    independent += (independent.empty() ? "" : ",") + std::to_string(body[0]);
+                PatchLog("MAOWN home comps=[%s] indep=[%s]\n", homes.c_str(), independent.c_str());
                 return std::string();
             });
 
