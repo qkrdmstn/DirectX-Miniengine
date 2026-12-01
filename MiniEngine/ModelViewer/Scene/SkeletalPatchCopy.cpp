@@ -6630,9 +6630,10 @@ namespace Viewer
         }
     }
 
-    // 저장된 입력을 한 번 계산하고 모든 표가 매핑된 요청만 소유권 경로로 넘긴다.
+    // 저장된 입력을 계산해 소유권 표를 준비하고 부분 제거는 Missing 부모로 반환한다.
     bool SkeletalPatchCopy::PrepareOwnership(const CutResultEntry& result,
-        std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP)
+        std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP,
+        std::vector<uint32_t>& missingParents)
     {
         // 실패 시 원본 라벨과 break 목록을 보존하고 요청당 한 줄만 폴백을 남긴다.
         std::string failure;
@@ -6698,6 +6699,27 @@ namespace Viewer
             // 순수 계획은 요청당 한 번 만들고 실패한 계획의 부분 표는 소비하지 않는다.
             const auto plan = ComponentOwnership::Build(input);
             if (!plan.Valid) throw std::runtime_error(plan.Fallback);
+
+            // 부분 제거는 표나 break를 바꾸지 않고 기존 Missing 거절·재시도로 넘긴다.
+            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < input.DedupP.size())
+            {
+                missingParents = plan.RemovedDedupP;
+                try
+                {
+                    // 제거된 dedup P는 diag와 Quiet에 관계없이 Missing 부모로 기록한다.
+                    std::string missing;
+                    for (uint32_t p : missingParents)
+                        missing += (missing.empty() ? "P" : ",P") + std::to_string(p);
+                    PatchLog("MAOWN partial-removal missing=[%s]\n", missing.c_str());
+                }
+                catch (...)
+                {
+                    // 로그 장치 실패도 Missing 거절·재시도 경로를 유지한다.
+                }
+                return false;
+            }
+
+            // 모든 P가 유지되거나 제거된 계획만 소유권 표로 변환한다.
             auto triangles = ComponentOwnership::ToTriangleSideBody(plan.NodeBody, originalCount,
                 uint32_t(m_SkinPatch->IslandSources.size()));
             if (triangles.size() != m_SkinPatch->Islands.TriangleSideBody.size())
@@ -6717,11 +6739,6 @@ namespace Viewer
                 for (uint32_t body : loop.second)
                     if (body >= m_BodySides.size()) throw std::runtime_error("loop-body-missing");
             auto loops = ComponentOwnership::ToLoopSideBody(plan.LoopBody);
-
-            // 부분 제거는 원래 P 전체로 만든 snapshot·길이표·부착·detach 상태를 함께 보존해 off로 돌린다.
-            // body 슬롯도 원래 번호를 유지하며 소유권 표나 break를 바꾸기 전에 폴백한다.
-            if (!plan.RemovedDedupP.empty() && plan.RemovedDedupP.size() < input.DedupP.size())
-                throw std::runtime_error("partial-removal");
 
             // nested 병합 뒤 빈 body의 dedup P만 break와 분리 이력에서 제외한다.
             const std::set<uint32_t> removed(plan.RemovedDedupP.begin(), plan.RemovedDedupP.end());
@@ -6981,10 +6998,11 @@ namespace Viewer
             }
         }
 
-        // owner 옵션에서만 계획과 변환 표를 만들고 실패 요청은 기존 경로를 유지한다.
+        // owner 옵션에서만 계획을 만들고 부분 제거의 Missing 부모를 별도로 보관한다.
         std::vector<std::array<uint32_t, 2>> ownershipCaps;
         bool noSeparatedP = false;
-        const bool ownerReady = ownership && PrepareOwnership(result, ownershipCaps, noSeparatedP);
+        std::vector<uint32_t> ownershipMissingParents;
+        const bool ownerReady = ownership && PrepareOwnership(result, ownershipCaps, noSeparatedP, ownershipMissingParents);
 
         // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
         if (!CutPerf::Quiet())
@@ -7054,7 +7072,18 @@ namespace Viewer
                     const auto preparedOwner = m_CopyOwner;
                     const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
                     const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
-                    relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle, m_Retry.Attempt);
+
+                    // 소유권 부분 제거가 없을 때만 기존 loop 재라벨링을 수행한다.
+                    if (ownershipMissingParents.empty())
+                        relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle, m_Retry.Attempt);
+                    else
+                    {
+                        // 부분 제거의 부모 목록을 기존 Missing 결과와 같은 재시도 입력으로 쓴다.
+                        relabel.Failure = LoopFailure::Missing;
+                        relabel.MissingLoopParents = std::move(ownershipMissingParents);
+                    }
+
+                    // 두 Missing 경로 모두 최초 시도에만 부모를 제외하고 같은 사유로 거절한다.
                     if ((m_BodySides.size() > 2 || m_ForcedSingle) && relabel.Failure != LoopFailure::None)
                     {
                         const char* failure = relabel.Failure == LoopFailure::Missing ? "Missing"

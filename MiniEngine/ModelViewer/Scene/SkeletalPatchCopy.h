@@ -329,9 +329,10 @@ namespace Viewer
         void BuildPieceSkin(MeshComponent& piece, const GeometryBuffers& geometry,
             SkeletalPatchBuffers& patch, uint32_t body);
         std::shared_ptr<SkeletalPatchBuffers> m_SkinPatch;
-        // 요청 소유권 계획을 표로 검증하고 분리되지 않은 P의 break를 제외한다.
+        // 요청 소유권 계획을 검증하고 부분 제거는 Missing 부모 목록으로 반환한다.
         bool PrepareOwnership(const CutResultEntry& result,
-            std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP);
+            std::vector<std::array<uint32_t, 2>>& capTable, bool& noSeparatedP,
+            std::vector<uint32_t>& missingParents);
         struct OwnershipInput
         {
             PostCutGraph::Result Graph;

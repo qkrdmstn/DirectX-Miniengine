@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4c3 완료(소유권 소비, 부분 제거는 fallback), 다음 CA-4c3b(부분 제거 재시도)
+﻿상태: 진행 중 — CA-4c3b 구현(미커밋, base 4442b20a)
 
 # CA-4c 연결 성분 기반 소유권 결정
 
@@ -35,6 +35,7 @@ CA-4c1 진단 결과: CesiumMan 셀 03 `MAOWN why P=3 loops=[0:0:3] rootAnchorCo
 | CA-4c1 | 옵션 파싱, graph·anchor 결과 요청 단위 보관, CesiumMan P3 원인 진단 | off 회귀 8/8, on에서 diag 0/1 MAANCH 동일, P3 원인 기록 |
 | CA-4c2 | 순수 함수 `ComponentOwnership` + CPU 테스트 | 겹친 shell, deepest-P, nested→dedup 조상, 비-P loop 양쪽, 독립→A, notSeparated |
 | CA-4c3 | on 분기에서 Relabel/Diagnose 대체, CPU 표 분류 | X02/X03 IslandConflict 경로 추적 |
+| CA-4c3b | 부분 제거 → Missing 재시도 연결 | 제거 P를 ExcludedParents에 넣어 1회 재시도, 재발 시 Missing (after retry); 전체 제거는 P=0 유지 |
 | CA-4c4 | 통합 검증·문서 동기화 | 아래 완료 조건 |
 
 ## 완료 조건
