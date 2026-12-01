@@ -5765,6 +5765,21 @@ namespace Viewer
         std::vector<uint32_t> MissingLoopParents;
     };
 
+    // 시도별 Missing 주입 여부를 판정하고 누락시킬 첫 P의 부모를 반환한다.
+    static bool GetMissingInjectionParents(const SkeletalPatchBuffers& patch, bool forcedSingle,
+        uint32_t attempt, std::vector<uint32_t>& parents)
+    {
+        // 값 1은 모든 시도, 값 2는 최초 시도에서 다중 또는 강제 단일 P에 적용한다.
+        uint32_t missing = 0;
+        CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
+        if (!(missing == 1 || (missing == 2 && attempt == 0))
+            || !(patch.Crossings.size() > 1 || forcedSingle)) return false;
+
+        // 실제 crossing이 있으면 기존 주입과 같은 첫 P의 부모를 누락시킨다.
+        if (!patch.Crossings.empty()) parents.push_back(patch.Crossings.front().Root);
+        return true;
+    }
+
     // 실제 loop를 재라벨하고 다중 또는 강제 단일 P의 Missing을 실패값으로 반환한다.
     static RelabelResult RelabelCapLoops(const CutResultEntry& result, SkeletalPatchBuffers& patch,
         const MeshCutting::CutPlaneData& plane, bool forcedSingle = false, uint32_t attempt = 0) try
@@ -5796,16 +5811,14 @@ namespace Viewer
         }
         std::map<uint32_t, uint32_t> owners;
 
-        // 값 1은 모든 시도, 값 2는 최초 시도의 첫 P만 누락시킨다.
-        uint32_t missing = 0;
-        CommandLineArgs::GetInteger(L"skeletal-multi-missing", missing);
-        const bool injectMissing = (missing == 1 || (missing == 2 && attempt == 0))
-            && (patch.Crossings.size() > 1 || forcedSingle);
+        // 공통 주입 판정이 반환한 부모는 loop 탐색에서도 누락시킨다.
+        std::vector<uint32_t> injectedParents;
+        const bool injectMissing = GetMissingInjectionParents(patch, forcedSingle, attempt, injectedParents);
         for (uint32_t i = 0; i < patch.Crossings.size(); ++i)
         {
             const auto& crossing = patch.Crossings[i];
             const std::array<float, 2> point = { Dot(u, crossing.Point), Dot(v, crossing.Point) };
-            const uint32_t selected = crossing.Valid && !(injectMissing && i == 0)
+            const uint32_t selected = crossing.Valid && !(injectMissing && !injectedParents.empty() && i == 0)
                 ? SmallestContainingLatticeLoop(loops, point) : UINT32_MAX;
             PatchLog("MI4d2 body=%u P=%u child=%u crossingValid=%u crossing=(%g,%g,%g) childSide=%u loop=%u\n",
                 i + 1, crossing.Root, crossing.Child, crossing.Valid, float(crossing.Point.GetX()),
@@ -7057,12 +7070,15 @@ namespace Viewer
             // 두 body 슬롯만으로 P=0을 단일 A/B 폴백에 넣지 않는다.
             const bool legacySingleAB = m_SelectionPCount >= 1 && m_BodySides.size() == 2 && !m_ForcedSingle;
 
-            if (m_SkinPatch && !ownerReady)
+            // 준비된 소유권 경로의 주입도 부분 제거와 같은 Missing 거절·재시도로 보낸다.
+            const bool injectOwnershipMissing = m_SkinPatch && ownerReady
+                && GetMissingInjectionParents(*m_SkinPatch, m_ForcedSingle, m_Retry.Attempt, ownershipMissingParents);
+            if (m_SkinPatch && (!ownerReady || injectOwnershipMissing))
             {
                 try
                 {
                     // 강제 단일 P의 loop 분류도 요청에서 고정한 B 반공간을 사용한다.
-                    if (m_ForcedSingle && m_SkinPatch->Crossings.size() == 1)
+                    if (!ownerReady && m_ForcedSingle && m_SkinPatch->Crossings.size() == 1)
                         m_SkinPatch->Crossings[0].ChildSide = m_BodySides[1];
 
                     // 다중·강제 단일 loop 실패는 게시 전에 거절하고 기본 단일 P 동작은 유지한다.
@@ -7073,12 +7089,12 @@ namespace Viewer
                     const auto original = checkMissing ? ReadOriginalState(scene, *m_Physics) : std::vector<uint64_t>{};
                     const auto detach = checkMissing ? ReadDetachCheckBytes(scene, preparedOwner) : std::vector<uint8_t>{};
 
-                    // 소유권 부분 제거가 없을 때만 기존 loop 재라벨링을 수행한다.
-                    if (ownershipMissingParents.empty())
+                    // 소유권 부분 제거와 주입이 없을 때만 기존 loop 재라벨링을 수행한다.
+                    if (ownershipMissingParents.empty() && !injectOwnershipMissing)
                         relabel = RelabelCapLoops(result, *m_SkinPatch, m_Plane, m_ForcedSingle, m_Retry.Attempt);
                     else
                     {
-                        // 부분 제거의 부모 목록을 기존 Missing 결과와 같은 재시도 입력으로 쓴다.
+                        // 부분 제거 또는 주입의 부모 목록을 기존 Missing 재시도 입력으로 쓴다.
                         relabel.Failure = LoopFailure::Missing;
                         relabel.MissingLoopParents = std::move(ownershipMissingParents);
                     }
