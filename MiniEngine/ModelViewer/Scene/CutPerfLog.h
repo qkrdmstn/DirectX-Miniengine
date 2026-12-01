@@ -29,6 +29,10 @@ namespace Viewer
         inline FILE*& LogFile() { static FILE* file = nullptr; return file; }
         inline std::string& LogBuffer() { static std::string buffer; return buffer; }
 
+        // 버퍼를 파일에 쓴 횟수다. 요청 중 측정 구간에 파일 I/O가 섞였는지 확인하는 데 쓴다.
+        inline uint64_t& FlushCount() { static uint64_t value = 0; return value; }
+
+        // 모인 로그를 파일에 쓰고 실제로 쓴 횟수를 센다.
         inline void Flush()
         {
             auto& buffer = LogBuffer();
@@ -36,6 +40,7 @@ namespace Viewer
             {
                 fwrite(buffer.data(), 1, buffer.size(), LogFile());
                 fflush(LogFile());
+                ++FlushCount();
             }
             buffer.clear();
         }
@@ -129,6 +134,44 @@ namespace Viewer
             RequestFrame() = Graphics::GetFrameCount();
             ++RequestId();
             Log("REQUEST id=%u frame=%llu\n", RequestId(), RequestFrame());
+        }
+
+        // 카메라 위치(xyz)와 회전(xyzw)이다. 요청 시작과 종료 값을 비교해 카메라가 움직였는지 판정한다.
+        inline float* CameraPose() { static float value[7] = {}; return value; }
+
+        // 카메라 표본이 한 번이라도 찍혔는지 나타낸다.
+        inline bool& CameraSampled() { static bool value = false; return value; }
+
+        // 카메라 변환을 읽기 전용으로 복사한다. 측정 옵션이 꺼져 있으면 아무것도 하지 않는다.
+        template <class CameraT>
+        inline void SampleCamera(const CameraT& camera)
+        {
+            if (!Enabled()) return;
+
+            // 위치와 회전을 일반 float로 옮겨 보관한다.
+            DirectX::XMFLOAT3 position;
+            DirectX::XMFLOAT4 rotation;
+            DirectX::XMStoreFloat3(&position, camera.GetPosition());
+            DirectX::XMStoreFloat4(&rotation, camera.GetRotation());
+            float* pose = CameraPose();
+            pose[0] = position.x;
+            pose[1] = position.y;
+            pose[2] = position.z;
+            pose[3] = rotation.x;
+            pose[4] = rotation.y;
+            pose[5] = rotation.z;
+            pose[6] = rotation.w;
+            CameraSampled() = true;
+        }
+
+        // 요청 시작 때 복사해 둔 카메라 값과 지금 값이 다른지 돌려준다.
+        inline bool CameraMoved(const float* start)
+        {
+            // 일곱 값 중 하나라도 다르면 움직인 것으로 본다.
+            const float* now = CameraPose();
+            for (int i = 0; i < 7; ++i)
+                if (now[i] != start[i]) return true;
+            return false;
         }
 
         // 요청 이후 경과 ms와 프레임 수로 단계 도달 시각을 남긴다.

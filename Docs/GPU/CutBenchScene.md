@@ -1,4 +1,4 @@
-﻿상태: 설계안 — 결정 문서, Codex 리뷰 1차 반영 (base `7b2d2274`, perf-measure 브랜치, 2026-12-01)
+﻿상태: 진행 중 — 결정 문서 cdc45793, CB-1a 완료(이 커밋), 다음 CB-1b
 
 # 절단 경로 전체 성능 측정 씬 결정
 
@@ -138,3 +138,14 @@
 - exe 경로를 일부러 틀리게 주면 종료 코드 2이다. 실행 하나를 강제 종료하면 종료 코드 1이 나오고 나머지 결과는 남는다.
 - 패키지를 저장소 밖 폴더에 풀어 git 없이 `-Set quick -N 1`이 끝난다.
 - 이 PC 측정은 `-Set bench -N 10` 표와 해석 3줄 이내로 이 문서 "측정" 절에 남긴다. gpu 비율에는 `island=gpu` 표본 수를 함께 적는다.
+
+## CB-1a 검증 (2026-12-01, %TEMP%\CB1a-Verify)
+- Release 빌드 PASS, 회귀 8/8 PASS.
+- 5개 사례 × (quiet 0, quiet 1, quiet 1 + `-island-gpu 1`)에서 논리 요청마다 `CUTEND`가 정확히 한 줄이다(총 21줄).
+  - CesiumMan 07(연속 3회): 3줄, 2번째는 `rejected "P=0 pending"`.
+  - CesiumMan 10(Missing 재시도): `attempts=2` 한 줄, first_ms는 MASTAT 첫 거절 값과 같다.
+  - CesiumMan 11(기대 거절): `rejected "Incoming not OK"`, total_ms가 MASTAT과 같다(0.530).
+- 게시 요청의 total_ms는 MASTAT보다 0.4~3 ms 크다. CUTEND는 공통 종료 블록에서 잰다.
+- 해석 주의: owner 경로(`-ma-comp-owner 1`)는 `ClassifyCutBodies`에 CPU 분류를 강제한다. 그래서 `-island-gpu 1`이어도 대부분 `island=gpu-fallback fallback_reason=owner-cpu-classify`이다(GPU 섬 라벨 + CPU 분류). 21줄 중 `island=gpu`는 1줄이었다.
+  - CB-3 결과표는 이 변형을 "gpu-label"로 부르고, island 값별 표본 수를 함께 적는다.
+- 준비 단계 조기 거절은 다음 Update, 다음 요청, Reset 중 먼저 오는 곳에서 `rejected`로 한 줄 남긴다. Reset으로 끊긴 진행 중 요청만 `aborted`이다.
