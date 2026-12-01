@@ -1,4 +1,4 @@
-상태: 진행 중 (GO-1 구현, base `3dc0464a`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2 이후 미구현)
+상태: 진행 중 (GO-2a 구현, 미커밋, base `2721c049`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2b 이후 미구현)
 
 # 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
 
@@ -102,3 +102,9 @@ m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생�
 - GO-1에서는 `m_IslandCompare || m_IslandGpuOnly`로 비교용 회수와 `DiagnoseIslands`의 oracle·비교를 유지한다. 새 옵션만 1이면 기존 `-island-gpu 1`과 같은 경로이며 oracle 생략은 GO-2에서 구현한다.
 - 검증: 지정 Release 빌드 실패(2026-12-01, 약 124초, MSB3073). 기존 `MiniEngine/Build/ThirdParty` junction이 작업 범위 밖 저장소를 가리키며, Jolt CMake 캐시의 기존 절대 경로 쓰기가 권한 거부됐다. junction과 외부 저장소는 수정하지 않았고 빌드 성공 조건을 충족하지 못해 커밋하지 않았다. 디스크 제약으로 Debug 빌드와 런타임 검증은 수행하지 않았다.
 - 독립 Codex 코드 리뷰: 발견 사항 없음. 실제 oracle 생략·GPU 전용 성능 검증은 GO-2 이후 범위다.
+
+## GO-2a 결과
+- 부호는 `PrepareIslandSigns`·`PrepareIslandTriangleSigns`, oracle은 `LabelIslandOracle`, 비교는 `CompareIslandDistances`·`CompareIslandGpu`로 분리했다.
+- `PrepareIslandCrossings`·`PrepareIslandGraph`·`LogIslandDiagnostics`를 분리하고 `DiagnoseIslands`는 호출 흐름으로 정리했다. 동작·로그·타이머 구간·예외 범위·멤버 갱신 순서는 유지했다.
+- 기존 순서 보존을 위해 거리 비교는 부호 타이머 안, 그룹·Crossings는 oracle 전, GraphTriangles.Signs/Available/Patch/Sides는 같은 try 안의 oracle 후·GPU 비교 전으로 유지했다. GPU 전용 mirror·새 fallback 로그는 추가하지 않았다.
+- 검증: 원본 블록 대조·`git diff --check` 통과. Release 빌드는 미실행: 기존 ThirdParty junction과 Jolt CMake 캐시가 쓰기 허용 범위 밖 저장소를 가리켜 샌드박스에서 실행 불가다. Debug·런타임 검증은 수행하지 않았다.
