@@ -44,7 +44,7 @@
 | [CutAnyDirectionNested.md](GPU/CutAnyDirectionNested.md) | CA-4d/4e 중첩 P 물리 분리·조각 상태 결정(4d1~4e4b) | 완료 — CA-4d1~4e4b(8334a359): 셀 03 두 모델 4조각 게시, 회귀 8/8 |
 | [CutAnyDirectionIndependent.md](GPU/CutAnyDirectionIndependent.md) | CA-4f/4g 독립 조각·P=0 게시 결정(4f1~4g2, `-ma-indep`) | 진행 중 — CA-4f2 완료, 결정 6 home 규칙 개정, 다음 CA-4f2b |
 | [GpuIslandPipeline.md](GPU/GpuIslandPipeline.md) | 섬 판정 GPU 이관·CPU oracle·verify 비교, G0~G5 | G2~G4 최종 검증(base `2c89992d`, 2026-11-26): Debug 빌드·LatticeTopologyTests 2011 PASS, 척추 off/on 동등·classify PASS; Xbot 다중 P 기존 충돌, Debug off/on 정렬 assertion으로 전체 완료 미충족; G0 성능 비교 기록, 기본 GPU 0·매 요청 CPU oracle 유지(절감 없음)·G5 보류 |
-| [CutBenchScene.md](GPU/CutBenchScene.md) | 절단 경로 전체 성능 측정 씬: cpu/gpu-island 비교, 논리 요청 CUTEND, 기기 정보, Run-CutBench.ps1, 다른 PC 패키지, CB-1a~CB-3 | 진행 중 — 결정 cdc45793, CB-1a 완료(CUTEND 논리 요청 1줄, 회귀 8/8), 다음 CB-1b |
+| [CutBenchScene.md](GPU/CutBenchScene.md) | 절단 경로 전체 성능 측정 씬: cpu/gpu-island 비교, 논리 요청 CUTEND, 기기 정보, Run-CutBench.ps1, 다른 PC 패키지, CB-1a~CB-3 | 진행 중 — 결정 cdc45793, CB-1a dda9bca1, CB-1b 완료(MACHINE·DISPLAY·BUILD 머리줄), 다음 CB-2a |
 | [PatchSkinning.md](GPU/PatchSkinning.md) | 스켈레탈 패치 조각 스키닝: joint 고정·끝점 스키닝·A 남은 길이 재분배 | 완료 — PS-0~PS-6·비용 측정, SP7e2 PASS, Debug/Release 회귀 PASS(2026-11-13); WO-2 A 가중치 상시 재분배(미커밋) |
 | [PatchRecutSkinning.md](GPU/PatchRecutSkinning.md) | 스키닝 패치 재절단: node 쪽 결과가 부모 팔레트를 승계해 스키닝 유지, 새 절단면은 node 강체 | 완료 — RS-1~RS-5(2026-11-23): node 쪽 skin 승계, 경계 0 local, 연속 재절단 PASS, Release 회귀 6종 옵션 1·0 PASS. AR4 장면 육안 차이는 작음(옵션 0 11.2 mm 어긋남은 로그로 확인) |
 | [NdcAnimSwitchRepro.md](GPU/NdcAnimSwitchRepro.md) | Xbot 클립 전환·패치 고정 및 CesiumMan 사선 절단·개선 방안 2 비교 녹화 | 완료 — 기준 `1ec89f9f` 위 tilt·원인 조사(미커밋); 45도 열린 패치 캡은 미해결; `5672bb44` 위 35% 본 위치 옵션·이전 LW 비교 이력; WO-2 선택 옵션 제거·상시 재분배 명령(미커밋), 검증은 본문 참고 |

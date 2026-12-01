@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — 결정 문서 cdc45793, CB-1a 완료(이 커밋), 다음 CB-1b
+﻿상태: 진행 중 — 결정 문서 cdc45793, CB-1a dda9bca1, CB-1b 완료(이 커밋), 다음 CB-2a
 
 # 절단 경로 전체 성능 측정 씬 결정
 
@@ -66,6 +66,7 @@
   - `DISPLAY client=<w>x<h> render=<w>x<h> vsync=<0|1> refresh_hz=`
   - `BUILD config= commit= dirty=`
 - `BUILD`의 커밋은 빌드 이벤트가 만든 `BuildInfo.h`(생성 파일, git 제외)에서 읽는다. git이 없으면 `unknown`이다.
+- commit=unknown이면 PowerShell 프리빌드가 막힌 것이므로 Rebuild한다.
 - 해상도 인수는 새로 만들지 않는다. 기본값(1920×1080)을 쓰고 실제 값을 기록한다. 이유: 엔진 공용 코드를 건드리지 않고도 기기 간 차이를 결과 파일에서 확인할 수 있다.
 
 ### 4. 계측 정책
@@ -149,3 +150,12 @@
 - 해석 주의: owner 경로(`-ma-comp-owner 1`)는 `ClassifyCutBodies`에 CPU 분류를 강제한다. 그래서 `-island-gpu 1`이어도 대부분 `island=gpu-fallback fallback_reason=owner-cpu-classify`이다(GPU 섬 라벨 + CPU 분류). 21줄 중 `island=gpu`는 1줄이었다.
   - CB-3 결과표는 이 변형을 "gpu-label"로 부르고, island 값별 표본 수를 함께 적는다.
 - 준비 단계 조기 거절은 다음 Update, 다음 요청, Reset 중 먼저 오는 곳에서 `rejected`로 한 줄 남긴다. Reset으로 끊긴 진행 중 요청만 `aborted`이다.
+
+## CB-1b 검증 (2026-12-01)
+- Release 빌드 PASS, 회귀 8/8 PASS. 이 PC 머리줄 예:
+  - `MACHINE gpu="NVIDIA GeForce MX450" umd=32.0.15.9186 vram_mb=1906`
+  - `MACHINE cpu="11th Gen Intel(R) Core(TM) i5-1135G7 @ 2.40GHz" logical=8`, `MACHINE os=10.0.19045`
+  - `DISPLAY client=1540x849 render=1920x1080 vsync=1 refresh_hz=60`
+  - `BUILD config=Release commit=dda9bca1 dirty=1`
+- 창 클라이언트 크기는 화면 크기에 맞춰 줄어든다. 렌더 해상도는 기본 1920×1080이다. 결과 비교 때는 render 값을 기준으로 본다.
+- `pch.h`의 `NOGDI` 때문에 주사율 조회(`RefreshHz`)는 `Scene/CutPerfMachine.cpp`에 두었다. 커밋 정보는 `Tools/GenBuildInfo.ps1` 프리빌드가 `$(IntDir)BuildInfo\BuildInfo.h`에 만든다.

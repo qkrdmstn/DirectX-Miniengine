@@ -242,6 +242,8 @@
     <ClCompile Include="Scene\GizmoDraw.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="Scene\TransformGizmo.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="Scene\CutPlaneSystem.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="Scene\CutPerfBuildInfo.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="Scene\CutPerfMachine.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="Scene\CutPlaneRenderer.cpp"><Filter>Source Files</Filter></ClCompile>
   </ItemGroup>
   <ItemGroup>
