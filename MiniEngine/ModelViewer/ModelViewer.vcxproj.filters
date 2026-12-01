@@ -360,5 +360,8 @@
     <ClCompile Include="Scene\PostCutGraph.cpp" />
     <ClInclude Include="Scene\PostCutGraph.h" />
     <None Include="Scene\tests\PostCutGraphTests.cpp" />
+    <ClCompile Include="Scene\AnchorClassify.cpp" />
+    <ClInclude Include="Scene\AnchorClassify.h" />
+    <None Include="Scene\tests\AnchorClassifyTests.cpp" />
   </ItemGroup>
 </Project>

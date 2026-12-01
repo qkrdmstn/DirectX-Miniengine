@@ -1,4 +1,4 @@
-상태: 진행 중 — CA-4a 리뷰 보완·재검증 완료(미커밋, base `e7f79eb0`, 2026-12-01); CA-6a·CA-1·CA-2 근거 보존
+상태: CA-4b 완료 — anchor 분류 진단, 빌드·CPU·회귀·variety 재검증 완료(base `94e11564`, 2026-12-01); CA-4a(`94e11564`)·CA-6a·CA-1·CA-2 근거 보존
 
 # 어떤 방향의 절단도 게시하기 — 검증 근거
 
@@ -184,3 +184,17 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
 | Xbot (18) | 2.018 / 4.114 | 0.109 / 0.867 | 1.871 / 3.913 | 0.0065 / 0.080 |
 
 - 새 파일 3개 BOM·C++14 CPU 빌드·`git diff --check` 확인. 종료 후 ModelViewer·build.lock 없음. 자동 승인 검토가 새 빌드의 Intermediate 재귀 삭제를 `blocked by policy`로 거절하여 해당 하위 폴더는 남겼다. 기존 변경과 이전 빌드 폴더는 보존했다.
+## CA-4b anchor 분류 진단 (2026-12-01, base `94e11564`)
+
+- `AnchorClassify::BuildCache`가 위상 삼각형별 지배 joint(rest weight 합 argmax, 동점 낮은 팔레트 번호)와 rest 면적을 지연 생성한다. welded-edge 위상처럼 `Model::m_AnchorClassifyCache`가 소유해 모델 해제·교체 후 같은 주소가 재사용되어도 이전 캐시를 물려받지 않는다. 패치 노드(N+2·patch+side)는 원본 삼각형으로 역참조한다.
+- 현재 규칙: root anchor는 스켈레톤 최상위 joint의 지배 삼각형이며, 비면 유효한 legacy 자식 anchor가 있는 P의 자식 subtree 밖 BFS 첫 joint를 쓴다(`rootFallback`). root anchor 성분 중 면적 최대가 A(동점 낮은 성분 번호), 나머지 root anchor 성분은 loop 자식 쪽에 닿아도 B에 넣지 않고 독립으로 남긴다.
+- B_i는 P_i 교점을 감싸는 모든 cap loop의 자식 쪽 성분이다. 양쪽 성분이 같거나 자식 쪽에 root anchor가 있거나 성분이 미해결·모호한 loop는 후보에서 뺀다. 한 성분을 여러 중첩 P가 주장하면 가장 깊은 P가 가진다. 쓸 후보가 없으면 `notSeparated`, A·B에 속하지 않은 성분은 독립이다.
+- 옛 자식 joint anchor/BFS·최상위 P 규칙은 `legacyB=` 비교 전용이다. 자식 subtree에 anchor가 없다는 제외도 `legacyExcludedP=`에만 기록하며 현재 loop 기반 B 후보를 제외하지 않는다. `legacyNotSeparated=[P:root 성분 비율%]`도 비교용이다.
+- `OnCutResult`는 MACUTG 직후 같은 그래프로 dedup(`m_CutRoots/m_CutChildren`)과 nested(`m_NestedCuts`) 두 집합을 `MAANCH`로 남긴다. 게시·거절 동작 변경 없음.
+- CPU 검증: root anchor 성분 0·1 중 A=0이고 loop 자식 쪽=1인 경우 1이 독립으로 남는 회귀 검사와, 자식 subtree anchor가 없어도 loop 기반 B는 유지되는 검사를 추가했다. 이번 수정본의 컴파일·실행 결과는 아래 기록 참조.
+- 검증(2026-12-01, 현재 수정본): 지정 명령 `MSBuild ModelViewer.slnx /m /p:Configuration=Release /p:Platform=Windows` exit 0(164.0초, Debug 빌드는 수행하지 않음). CPU 4종 PASS(AnchorClassify, PostCutGraph, CrossingComponents 257, SkeletalPatch 192). `-debug 1` 회귀 8/8 PASS(40.2초, exit 0·FAIL 0). 일반 `Run-CutVariety.ps1 -Set All -ExtraArgs "-cap-loop-local-cross 1 -ma-comp-extract 1"`: 33사례/43요청 PASS 31 / REJECTED 12 / CRASH 0, 658.0초, CA-4a 수정본 대비 class·reason·outcome diff 0, 로그 D3D12 ERROR/CORRUPTION 0. 산출물은 `%TEMP%\CA4b-Verify-<타임스탬프>`(CPU/, regressions.csv, Variety/, Anywhere/)에 보존했다.
+- MAANCH 비용(variety 로그, ms, 분류 호출 p50/max): CesiumMan 38회 0.048/0.17, Xbot 36회 0.324/0.528. 캐시 1회 생성은 CesiumMan 16회 0.186/0.558, Xbot 15회 1.18/2.496. valid=0은 74회 중 0회.
+- 셀 03(`Run-CutAnywhere.ps1 -ExtraArgs "-ma-loop-diag 1 -cap-loop-local-cross 1 -ma-comp-extract 1"`, 2사례 PASS): CesiumMan dedup은 comps 4·A=3·B=[]·독립 3개(성분 0·1·2)·notSeparated=[P3](enclosed P3:1/0, legacyNotSeparated P3 100%), nested는 B=[P7:1,P10:2]·독립 [0]·notSeparated=[P3]이다. Xbot dedup은 comps 100·A=48·B=[P5:4]·독립 98(legacyB=P5:49), nested는 B=[P5:4,P13:56,P37:75]·독립 96(legacyB 5개)·notSeparated 없음, rootFallback=3이다. variety 전체 valid 호출 중 Xbot은 36/36이 분리됐고 CesiumMan은 38회 중 notSeparated 12회·B 빈 경우 10회다. 모두 진단이며 게시·거절은 변하지 않았다.
+- 한계: 겹친 shell의 여러 성분을 한 P가 소유할 수 있다. 실제 ragdoll 몸체 귀속·게시 변경은 CA-4c 이후 범위다.
+- 단계 크기 예외: CA-4b는 진단과 CPU 테스트를 함께 포함해 기존 약 760줄 규모의 예외를 유지하며, 이번 수정은 리뷰 지적 범위로 한정한다.
+- 리뷰 수정 CPU 검증(2026-12-01): 파일 헤더의 cl 명령(C++14, /utf-8 /W4 /O2)으로 컴파일·실행 exit 0, AnchorClassifyTests PASS. 산출물은 %TEMP%\CA4b-ReviewFix-20261201-093415에 보존했다. 새 파일 3개 BOM(EF BB BF) 확인. MSBuild·앱 실행은 수행하지 않았다.

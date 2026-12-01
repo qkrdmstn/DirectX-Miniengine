@@ -56,6 +56,7 @@ namespace Viewer
             bool Valid = false;
         };
         std::vector<CutCrossing> Crossings; // 몸체 i+1의 제출 포즈 선분 snapshot이다.
+        std::vector<CutCrossing> NestedCrossings; // MAANCH 진단 전용 중첩 후보의 교점이며 옵션이 꺼지면 비어 있다.
         std::vector<BoundaryVertex> Boundary; // 진단에서만 채우는 C 시점 바깥 경계 정점
         std::vector<BoundarySkin> BoundarySkins;
         std::vector<uint32_t> PreviousState; // 제출 시점의 기존 제거 상태(경계 플래그용, LW 옵션이 켜진 때만 채운다)
@@ -104,6 +105,7 @@ namespace Viewer
         const char* m_CompReason = ""; // 추출을 쓰지 않은 사유이며 정적 문자열이다
         uint32_t m_CompBitCount = 0, m_CompAttempt = 0;
         uint64_t m_CompRequest = 0;
+        std::vector<std::pair<uint32_t, uint32_t>> m_NestedCuts; // MAANCH가 교점을 구할 MASEL 중첩 후보(P, 자식)이며 Submit 전에 채운다.
         StructuredBuffer m_CornerDistance, m_CornerCell, m_IslandParent;
         StructuredBuffer m_IslandRootMin, m_IslandPrefix, m_TriangleSideIsland;
         StructuredBuffer m_VoteWeights, m_IslandVote;
@@ -405,6 +407,7 @@ namespace Viewer
         std::vector<uint32_t> m_BodySides{ 0, 1 }; // 기존 side 폴백용 몸체별 반공간이다.
         bool m_MASelectionUsed = false; // 미사용과 MA P=0을 구분한다.
         uint32_t m_SelectionPCount = 0; // 게시용 중복 제거 집합의 실제 P 수다.
+        std::vector<std::pair<uint32_t, uint32_t>> m_NestedCuts; // MASEL 중첩 후보(P, 자식)이며 MAANCH 진단 전용이다.
         bool m_ForcedSingle = false; // MASEL 단일 P는 Missing loop도 게시 전 실패로 처리한다.
         bool m_OffsetCopy = false, m_DemoUnmask = false;
         uint32_t m_Demo = 0;

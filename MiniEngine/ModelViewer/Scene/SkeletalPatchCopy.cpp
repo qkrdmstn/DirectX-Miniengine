@@ -7,6 +7,7 @@
 #include "ObjectSelection.h"
 #include "CuttingSystem.h"
 #include "SkeletalAutoRig.h"
+#include "AnchorClassify.h"
 #include "Util/CommandLineArg.h"
 #include "Renderer.h"
 #include "RootSignature.h"
@@ -2329,6 +2330,7 @@ namespace Viewer
     {
         MeshCutting::CutPlaneData Plane;
         std::vector<uint32_t> Roots, Children, ChildSides;
+        std::vector<std::pair<uint32_t, uint32_t>> Nested; // MASEL 중첩 후보(P, 자식)이며 quiet에서는 비운다.
     };
 
     // 형제 분기의 합집합과 자손이 있는 단일 본의 기존 마스크 경로를 GPU 출처 목록으로 대조한다.
@@ -2545,7 +2547,10 @@ namespace Viewer
                 result.Plane, model.m_InfluencingJoints, isDetached, nullptr, excludedParents, true);
             std::string nestedRoots;
             for (const auto& crossing : nested)
+            {
                 nestedRoots += " P" + std::to_string(crossing.NodeId);
+                result.Nested.push_back({ crossing.NodeId, crossing.ChildNodeId });
+            }
             std::string excluded;
             for (const auto& edge : diagnostics.Excluded)
                 excluded += " P" + std::to_string(std::get<0>(edge)) + "/child"
@@ -3083,6 +3088,9 @@ namespace Viewer
             // 선택된 P 개수를 기록한다.
             m_SelectionPCount = static_cast<uint32_t>(unionCut.Roots.size());
 
+            // MAANCH 진단이 쓸 MASEL 중첩 후보를 요청마다 보존한다.
+            m_NestedCuts = unionCut.Nested;
+
             // Rig D5 뼈 절단은 P가 0~1개일 때 선택된 Rig 결과를 그대로 쓰도록 기존 경로에 넘긴다.
             const bool boneYield = !constrained && rigQuery && rig.Reason == RigSelectionReason::D5 && !m_MultiPrepare;
             if (boneYield)
@@ -3573,6 +3581,7 @@ namespace Viewer
         // 교차 성분 추출 로그가 요청을 식별하도록 번호를 Submit 전에 전달한다.
         m_Job.m_CompRequest = m_Retry.Index;
         m_Job.m_CompAttempt = m_Retry.Attempt;
+        m_Job.m_NestedCuts = m_NestedCuts;
 
         // 기본 실행은 단일 P를, 합집합 진단은 P_i 배열과 자식 snapshot을 제출한다.
         const bool submitted = unionCut.Roots.empty()
@@ -6538,6 +6547,50 @@ namespace Viewer
         m_BodyState = PatchBodyState::InProgress;
     }
 
+    // 모델 소유 지배 joint 캐시를 지연 생성하며 모델 해제 때 함께 버린다.
+    static const AnchorClassify::Cache& GetAnchorCache(const Model& model, size_t triangles)
+    {
+        // 같은 모델의 캐시가 위상 삼각형 수와 맞으면 그대로 돌려준다.
+        auto& cache = model.m_AnchorClassifyCache;
+        if (cache && cache->Joint.size() == triangles) return *cache;
+
+        // 처음이거나 어긋나면 section 순서대로 새로 만들고 비용을 한 번 남긴다.
+        const double start = CutPerf::NowMs();
+        const std::vector<uint32_t> jointNodes(model.m_JointIndices.get(), model.m_JointIndices.get() + model.m_NumJoints);
+        cache = std::make_shared<AnchorClassify::Cache>(AnchorClassify::BuildCache(model.m_SkinCpuSections, jointNodes));
+        PatchLog("MAANCH cache triangles=%zu expected=%zu ms=%.3f\n", cache->Joint.size(), triangles, CutPerf::NowMs() - start);
+        return *cache;
+    }
+
+    // 후보 집합 하나를 분류해 MAANCH 한 줄로 남기며 실패는 사유만 기록한다.
+    static void LogAnchorSet(uint64_t request, uint32_t attempt, const char* set, const Model& model,
+        const std::vector<NodeId>& parents, const std::vector<PostCutGraph::Triangle>& triangles,
+        const PostCutGraph::Result& graph, const std::vector<AnchorClassify::Cut>& cuts,
+        const AnchorClassify::LoopEdges& loops, bool available)
+    {
+        // 후보 집합이 없으면 사유만 남긴다.
+        if (!available)
+        {
+            PatchLog("MAANCH request=%llu attempt=%u set=%s valid=0 reason=\"candidate set unavailable\"\n", request, attempt, set);
+            return;
+        }
+
+        // 분류 입력 오류도 게시 경로와 격리한다.
+        try
+        {
+            const auto& cache = GetAnchorCache(model, triangles.size());
+            const double start = CutPerf::NowMs();
+            const auto result = AnchorClassify::Classify(cache, parents, triangles, graph, cuts, loops);
+            PatchLog("MAANCH request=%llu attempt=%u set=%s valid=1 %s ms=%.3f\n", request, attempt, set,
+                AnchorClassify::Format(result).c_str(), CutPerf::NowMs() - start);
+        }
+        catch (const std::exception& e)
+        {
+            // 실패 사유를 요청과 함께 남긴다.
+            PatchLog("MAANCH request=%llu attempt=%u set=%s valid=0 reason=\"%s\"\n", request, attempt, set, e.what());
+        }
+    }
+
     // Missing 재시도를 먼저 판정하고 열린 경계 결과는 분류·압축과 게시 전에 거절한다.
     bool SkeletalPatchCopy::OnCutResult(Scene& scene, const CuttingSystem& cutting, const CutResultEntry& result) try
     {
@@ -6583,6 +6636,58 @@ namespace Viewer
                     m_Retry.Index, m_Retry.Attempt, graph.Nodes, graph.CompSize.size(), sizes.c_str(),
                     graph.LoopComp.size(), loops.c_str(), same, graph.AmbiguousLoops.size(), graph.UnresolvedLoops.size(),
                     topo.BoundaryEdges, topo.NonManifoldEdges, ms, graph.MsNodes, graph.MsUnion, graph.MsLoops);
+
+                // active이며 bad가 아닌 cap loop의 2D 선분을 leader별로 모은다.
+                AnchorClassify::LoopEdges loopEdges;
+                std::set<uint32_t> badLoops;
+                for (const auto& segment : result.CapSegments)
+                {
+                    if (!segment[2]) continue;
+                    std::array<float, 4> edge;
+                    std::memcpy(edge.data(), segment.data() + 4, sizeof(edge));
+                    loopEdges[segment[1]].push_back(edge);
+                    if (segment[3] != 0) badLoops.insert(segment[1]);
+                }
+                for (uint32_t leader : badLoops) loopEdges.erase(leader);
+
+                // RelabelCapLoops와 같은 평면 축으로 P 교점을 2D 좌표로 바꾼다.
+                const Math::Vector3 planeNormal(m_Plane.WorldPlane);
+                const auto axisU = Normalize(Cross(planeNormal, Abs(planeNormal.GetY()) < 0.9f
+                    ? Math::Vector3(Math::kYUnitVector) : Math::Vector3(Math::kXUnitVector)));
+                const auto axisV = Cross(planeNormal, axisU);
+                const auto makeCut = [&](const SkeletalPatchBuffers::CutCrossing& crossing, uint32_t child)
+                {
+                    AnchorClassify::Cut cut;
+                    cut.Parent = crossing.Root;
+                    cut.Child = child;
+                    cut.Valid = crossing.Valid;
+                    cut.Point[0] = float(Dot(axisU, crossing.Point));
+                    cut.Point[1] = float(Dot(axisV, crossing.Point));
+                    cut.ChildSide = crossing.ChildSide;
+                    return cut;
+                };
+
+                // 중복 제거 집합과 중첩 후보 집합의 교점 입력을 만든다.
+                std::vector<AnchorClassify::Cut> dedup, nested;
+                const auto& crossings = m_SkinPatch->Crossings;
+                for (size_t i = 0; i < m_Job.m_CutRoots.size(); ++i)
+                {
+                    const uint32_t child = i < m_Job.m_CutChildren.size() ? m_Job.m_CutChildren[i] : UINT32_MAX;
+                    if (i < crossings.size()) dedup.push_back(makeCut(crossings[i], child));
+                    else dedup.push_back({ m_Job.m_CutRoots[i], child });
+                }
+                for (size_t i = 0; i < m_NestedCuts.size(); ++i)
+                {
+                    if (i < m_SkinPatch->NestedCrossings.size()) nested.push_back(makeCut(m_SkinPatch->NestedCrossings[i], m_NestedCuts[i].second));
+                    else nested.push_back({ m_NestedCuts[i].first, m_NestedCuts[i].second });
+                }
+
+                // 두 후보 집합의 anchor 분류를 각각 남긴다.
+                const auto& anchorModel = *m_Job.m_Input->GetSource();
+                LogAnchorSet(m_Retry.Index, m_Retry.Attempt, "dedup", anchorModel, m_Job.m_Parents,
+                    m_SkinPatch->GraphTriangles, graph, dedup, loopEdges, true);
+                LogAnchorSet(m_Retry.Index, m_Retry.Attempt, "nested", anchorModel, m_Job.m_Parents,
+                    m_SkinPatch->GraphTriangles, graph, nested, loopEdges, !nested.empty());
             }
             catch (const std::exception& e)
             {
@@ -8675,15 +8780,12 @@ namespace Viewer
                 // 공통 skin frame을 제공하는 첫 section을 고른다.
                 return skin != UINT32_MAX;
             });
-        for (size_t i = 0; i < m_CutRoots.size(); ++i)
+        // 제출 포즈에서 P의 선택 자식 선분과 평면의 교점을 snapshot에 채운다.
+        const auto fillCrossing = [&](SkeletalPatchBuffers::CutCrossing& snapshot, uint32_t selectedChild)
         {
-            // 각 P_i의 선택 자식과 교차점을 독립적으로 보존한다.
-            auto& snapshot = patch.Crossings[i];
-            snapshot.Root = m_CutRoots[i];
-            snapshot.Child = m_CutChildren[i];
             if (snapshot.Root >= m_IslandNodes.size() || first == m_SkinSections.end())
             {
-                continue;
+                return;
             }
             const auto frame = m_SourceWorld * m_IslandFrames[size_t(first - m_SkinSections.begin())];
             const Math::Vector3 parent(frame * m_IslandNodes[snapshot.Root].GetW());
@@ -8693,7 +8795,7 @@ namespace Viewer
             for (uint32_t child = 0; child < m_Parents.size(); ++child)
             {
                 // 보존한 선택 선분을 사용하고 snapshot이 없을 때만 직접 자식으로 제한한다.
-                if (!IsSelectedSegmentChild(snapshot.Root, child, m_Parents[child], m_CutChildren[i]))
+                if (!IsSelectedSegmentChild(snapshot.Root, child, m_Parents[child], selectedChild))
                     continue;
 
                 // 제출 포즈의 선택 선분과 평면 사이의 교점을 계산한다.
@@ -8715,7 +8817,28 @@ namespace Viewer
                 snapshot.ChildSide = side;
                 snapshot.Valid = true;
             }
+        };
+
+        // 각 P_i의 선택 자식과 교차점을 독립적으로 보존한다.
+        for (size_t i = 0; i < m_CutRoots.size(); ++i)
+        {
+            auto& snapshot = patch.Crossings[i];
+            snapshot.Root = m_CutRoots[i];
+            snapshot.Child = m_CutChildren[i];
+            fillCrossing(snapshot, m_CutChildren[i]);
         }
+
+        // MAANCH 진단 옵션에서만 MASEL 중첩 후보의 교점도 같은 규칙으로 보존한다.
+        patch.NestedCrossings.clear();
+        if (g_MALoopDiagnostics && !CutPerf::Quiet())
+            for (const auto& cut : m_NestedCuts)
+            {
+                SkeletalPatchBuffers::CutCrossing snapshot;
+                snapshot.Root = cut.first;
+                snapshot.Child = cut.second;
+                fillCrossing(snapshot, cut.second);
+                patch.NestedCrossings.push_back(snapshot);
+            }
 
         // 투표 중에는 계층을 다시 탐색하지 않고 그룹 표만 조회한다.
         const auto group = [&](uint32_t joint)

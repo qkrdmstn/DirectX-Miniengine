@@ -5,10 +5,16 @@ param(
     [string]$WorkDir = (Join-Path $PSScriptRoot '..\..\MiniEngine\ModelViewer'),
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$OutDir,
     [string[]]$Cases = @(),
-    [ValidateRange(1, 2147483)][int]$TimeoutSec = 300
+    [ValidateRange(1, 2147483)][int]$TimeoutSec = 300,
+    # ModelViewer에 덧붙일 인수이다. -ExtraArgs "-ma-loop-diag 1"처럼 한 문자열로 줘도 된다.
+    [string[]]$ExtraArgs = @()
 )
 
 $ErrorActionPreference = 'Stop'
+# 요소 하나에 공백이 있으면 한 문자열로 준 것으로 보고 공백 기준으로 나눈다.
+if (@($ExtraArgs).Count -eq 1 -and $ExtraArgs[0] -match '\s') {
+    $ExtraArgs = @($ExtraArgs[0].Trim() -split '\s+' | Where-Object { $_ })
+}
 $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\')
 $patchLog = Join-Path $env:TEMP 'SP6-SkeletalPatchChecks.log'
 
@@ -138,7 +144,7 @@ function Copy-NewLog([long]$Offset, [string]$Destination) {
 function Invoke-Run([hashtable]$Case) {
     # 공통 인자 뒤에 단일 평면 또는 연속 목록 인자를 붙인다. 연속 3회 절단을 위해 900프레임을 쓴다.
     $argsList = @('-skeletal-break-demo', "$($Case.demo)", '-skeletal-break-demo-delay', '2', '-skeletal-multi-cut', '1',
-        '-cut-perf-quiet', '0', '-physics-query-exit', '900', '-skeletal-break-demo-cut-time', '0') + @($Case.extra | Where-Object { $_ })
+        '-cut-perf-quiet', '0', '-physics-query-exit', '900', '-skeletal-break-demo-cut-time', '0') + @($Case.extra | Where-Object { $_ }) + @($ExtraArgs)
     if ($Case.planes.Count -gt 1) {
         $argsList += @('-ma-plane-list', (New-PlaneList $Case.model $Case.planes))
     } else {

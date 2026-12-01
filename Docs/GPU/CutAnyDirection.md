@@ -1,4 +1,4 @@
-상태: 진행 중 — CA-4a 진단 리뷰 보완·검증 완료(미커밋, base `e7f79eb0`, 2026-12-01); CA-6a·CA-3a2b 완료, 근거는 Evidence 참조
+﻿상태: 진행 중 — CA-4b 완료(anchor 분류 진단, base `94e11564`, 2026-12-01); CA-4c 이후 보류; CA-4a·CA-6a·CA-3a2b 완료, 근거는 Evidence 참조
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
@@ -69,13 +69,13 @@
   - 격자만으로는 절단 교점·cap·기존 생성 조각의 접합을 표현하지 못하므로 쓰지 않는다.
 - anchor
   - 스켈레톤 루트 joint의 영향이 가장 큰 원본 삼각형 묶음이 루트 anchor다.
-  - 각 P_i의 자식 joint에 대해서도 같은 방식으로 자식 anchor를 둔다. weight 다수결은 쓰지 않는다. 떨어진 살점에도 원래 관절의 weight가 남기 때문이다.
+  - B_i는 절단으로 정한다. P_i 뼈 구간과 평면의 교점(평면 2D 좌표)을 감싸는 모든 cap loop(겹친 셸이면 여러 개)에서 자식 joint 쪽 side의 성분이 B_i 후보이고 반대 side는 부모 몸체다. 감싸는 loop가 없으면 P_i는 분리되지 않은 것이다. 자식 joint의 지배 삼각형 일치는 쓰지 않는다(CesiumMan 척추는 모두 A 쪽이라 상체가 빠진다).
+  - 한 성분이 여러 P_i의 자식 쪽이면 더 깊은 P_i가 가진다(팔뚝은 B_팔, 상체는 B_척추). weight 다수결은 쓰지 않는다.
 - 주인 규칙
-  - 루트 anchor를 포함한 성분 → A
-  - 각 P_i 자식 anchor를 포함한 분리 성분 → 각자의 B_i(D7의 중첩 P 포함)
-  - 관절 anchor가 정말 없는 성분만 → 독립 Static 조각
-  - 루트와 자식 anchor가 한 성분에 함께 있으면 그 P_i는 실제로 분리되지 않은 것이다. 그 P_i는 break에서 빼고 A로 둔다.
-  - 자식 anchor 여러 개가 실제로 같은 연결 성분에 남은 경우만 가장 위 P_i의 B로 합치며, 중첩 P의 분리된 자손 토막은 합치지 않는다(D7).
+  - 루트 anchor 성분 중 면적 최대 → A(동점 낮은 성분 번호), 나머지 루트 성분 → 독립(B 후보에서 항상 제외)
+  - P_i 교점을 감싼 cap loop의 자식 쪽 성분 → B_i(모든 root anchor 성분 제외, 중복 주장 시 가장 깊은 P)
+  - A·B_i에 속하지 않은 성분 → 독립 Static 조각
+  - 교점을 감싼 loop 중 양쪽 성분이 다르고 자식 쪽에 root anchor가 없는 확정 성분을 하나도 얻지 못하면 그 P_i는 분리되지 않은 것이다. break에서 뺀다. 중첩 P의 분리된 자손 토막은 합치지 않는다(D7).
   - `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` 귀속도 이 연결 성분으로 정한다. 자손 절단 부모 쪽은 B_parent, 자식 쪽은 B_j다. 한 몸체가 양쪽 반공간 삼각형을 소유할 수 있다.
   - P 대응 여부로 loop를 drop하지 않는다. P=0·독립 조각 단면도 보존한다.
   - `BuildCutBodyGroups`(현재 nested roots 거절, 테스트 `nested roots rejected`)·attachment·Frozen·break 목록은 최종 집합을 쓴다.
@@ -105,7 +105,7 @@
 - B_parent는 P_j 위쪽(부모 쪽)만 갖는다.
 - `PrepareBreak`·`BreaksConflict`·`BreakConstraints`의 subtree 중복 거절 계약을 바꾼다. 최종 분리 집합을 사전 검증하고, 제거 constraint는 Enable에서 제외하며, 공유 body 상태 변경은 1회만 한다. 전체 성공 후 `ConsumeMultiBreak`로 게시한다. 정렬·batch 분할로 대체하지 않는다.
 - `BuildCutBodyGroups`와 `BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord`의 Frozen·분리 이력도 최종 집합으로 검증한다.
-- D4의 각 P_i 자식 anchor는 각자의 B_i에 속하며, 독립 Static은 관절 anchor가 정말 없는 조각에만 쓴다.
+- D4의 B_i는 P_i 교점을 감싼 loop의 자식 쪽 성분으로 정한다. 모든 root anchor 성분을 제외하고 중복 주장 시 가장 깊은 P가 가지며 A·B_i 밖은 독립 Static이다.
 - 두 단계를 넘으면 단계 분할, 회귀 실패면 미완이다. anchor 있는 토막의 Static 전환은 D4·rig/분리 이력·완료 조건을 함께 바꾸는 별도 설계 변경이며 D7 완료가 아니다.
 
 ## 단계 (단계당 한 개념, 약 300줄, Codex 구현 → 별도 Codex 리뷰 → Debug/Release 검증 → 사용자 확인·커밋)
@@ -116,8 +116,8 @@
 | CA-2 | D2 선택 통일(P=0·P=1·leaf fallback 금지)·MA 전용 중첩 선택 옵션 + MASEL 진단, 게시 보류 |
 | CA-3a | 로드 때 welded-edge 인접 표 + 절단 때 posed 부호·교차 성분, 진단 로그와 비용 측정만 |
 | CA-3b | 교차 성분 추출 마스크 확장(`PatchExtractCS`), provenance당 1회 추출·제거 |
-| CA-4a | 완료(미커밋, base `e7f79eb0`): PostCutGraph·MACUTG 진단만(공면 변·kind 2 보완), CPU 3종·Release·회귀 8/8·All 31/12/0 검증 |
-| CA-4b | anchor로 A/B_i/독립 분류·최종 집합 판정, 중첩 P 포함 진단만 |
+| CA-4a | 완료 `94e11564`: PostCutGraph·MACUTG 진단만(공면 변·kind 2 보완), CPU 3종·Release·회귀 8/8·All 31/12/0 검증 |
+| CA-4b | 완료(base `94e11564`): `AnchorClassify`·`MAANCH` 진단만(dedup·nested). B_i는 P 교점을 감싼 cap loop의 자식 쪽 성분, 가장 깊은 P 우선. 모든 root anchor 성분을 B에서 제외하며 면적 최대만 A, 나머지는 독립. 자식 joint anchor·최상위 P·자식 anchor 누락 제외는 `legacyB=/legacyExcludedP=` 비교 전용. 모델 소유 캐시로 주소 재사용 방지. CPU 4종·회귀 8/8·variety 43요청 diff 0 재검증 완료(Evidence) |
 | CA-4c | 연결 성분 기반 중첩 소유권: `RelabelCapLoops`·`DiagnoseCapLoops`·`ClassifyCutBodies` |
 | CA-4d | 중첩 물리 break 계약: `PrepareBreak`·`BreaksConflict`·`BreakConstraints`·`ConsumeMultiBreak` |
 | CA-4e | 최종 group/attachment·Frozen: `BuildCutBodyGroups`·`BuildPatchPalette`·`PublishDetachRecord`·`ApplyDetachRecord` |
