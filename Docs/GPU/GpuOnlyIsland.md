@@ -1,4 +1,4 @@
-상태: 진행 중 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, 브랜치 `island-gpu-only`, 2026-12-01; GO-2c `a581ed19`, GO-3 구현, 다음 GO-4)
+상태: 완료 (GO-1 `2721c049`, GO-2a `7a8d1209`, GO-2b `691727a0`, GO-2c `a581ed19`, GO-3 `400ec789`, GO-4 측정 기록, 브랜치 `island-gpu-only`, 2026-12-01; 기본값 0 유지, 전환은 사용자 결정)
 
 # 섬 판정 GPU 전용 경로 (CPU oracle 생략) 결정
 
@@ -129,3 +129,12 @@ m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;        // oracle 생�
 - 러너: 요청별 지표에 `gpu_us_Island-gpu`(마이크로초)를 맨 뒤에 추가했다. 값이 없으면 행이 없다. CPU 쪽 `DiagnoseIslands`는 기존 `cpu_ms_sum_DiagnoseIslands`로 이미 CSV·요약에 나온다.
 - 검증은 호출자 빌드·실행으로 한다.
 - 확인(Claude): Release 빌드 성공. 러너 `-G0 -N 1 -ExtraArgs "-island-gpu-only 1"`에서 `gpu_us_Island-gpu` 기록(Xbot 1차 1902.6/2차 1856.1 us, CesiumMan 위팔 439.3 us, Xbot 다중 허벅지 1908.6 us). CesiumMan-Spine은 off·gpu-only 모두 uncapped=17로 거절(기존 동작, 회귀 아님)이라 러너가 incomplete로 끝났다. 코드 10줄이라 리뷰는 Claude가 diff로 직접 확인.
+
+## GO-4 결과 (2026-12-01, 이 PC: NVIDIA GeForce MX450, Release)
+- 명령: `Run-CutPerf.ps1 -N 3 -Models Xbot,CesiumMan -SkipRender` × ExtraArgs 없음(off) / `-island-gpu-only 1` / `-island-gpu 1`(비교). 세 모드 각 24회 모두 exit 0. Debug 빌드는 디스크 제약으로 생략.
+- 게시 결과: Xbot 1차·2차는 세 모드 모두 게시, body 수 0/19/52 동일. CesiumMan은 1차만 게시되고 2차 절단 요청은 세 모드 모두 발생하지 않는다(MASTAT 1건, 기존 장면 동작, 러너는 "cut2 no publish"로 incomplete 표시).
+- 비교 모드 불일치: Xbot·CesiumMan 허벅지 모두 `Island GPU vote PASS: mismatch=0`. 미수렴(`-island-gpu-k 1`)은 `not-converged` fallback 후 게시(GO-2c).
+- CPU 판정 시간 평균 n=3 (`cut_quiet_gpuOff_full`, ms): `DiagnoseIslands` off → gpu-only — Xbot 1차 1.388 → 0.175, Xbot 2차 0.904 → 0.255, CesiumMan 1차 0.233 → 0.120. gpu-only에서는 `LabelPatchIslands`가 호출되지 않는다(지표 없음). `RelabelCapLoops`는 0.05~0.18 ms로 두 경로 비슷.
+- GPU 시간 평균 n=3 (`cut_quiet_gpuOn_full`): `Island-gpu` Xbot 1차 2.70 ms·2차 2.81 ms, CesiumMan 0.71 ms. `gpu_sum_ms` Xbot off 1.77 → gpu-only 6.5~6.7 ms(섬 패스가 들어간 `Extract-whole` 증가분이 `Island-gpu`보다 크다, 원인 미확인), CesiumMan 0.54 → 1.76 ms.
+- `TOTAL_request_to_publish`는 같은 모드 안에서도 100~500 ms로 흩어져(프레임 경계·V-Sync) off와 gpu-only 차이를 판단할 수 없다.
+- 판단 근거 요약: gpu-only는 요청당 CPU 섬 판정을 약 0.1~1.2 ms 줄이지만, 이 PC에서는 GPU 섬 패스가 0.7~2.8 ms(전체 GPU 합 +1.2~4.9 ms)를 더한다. 기본값(0) 유지·전환 여부는 사용자 결정이다. 다른 PC 측정은 같은 명령으로 반복할 수 있다.
