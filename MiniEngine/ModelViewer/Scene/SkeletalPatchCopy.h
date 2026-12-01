@@ -358,6 +358,7 @@ namespace Viewer
         // 별도 중첩 계획의 P별 자식 root와 같은 요청 snapshot으로 게시 후보만 만든다.
         std::vector<DetachRecord> BuildNestedDetachRecords() const;
         std::vector<uint32_t> m_PendingDetachRoots;
+        std::vector<DetachRecord> m_NestedDetach; // nested 게시가 소비할 P별 후보이며 큐 제출 전에 만든다.
         std::vector<DetachRecord> m_DetachHistory;
         // 진단에서 snapshot과 이력의 각 필드를 패딩 없는 바이트열로 읽는다.
         std::vector<uint8_t> ReadDetachCheckBytes(const Scene& scene, ObjectId excluded = InvalidObjectId) const;
@@ -380,9 +381,10 @@ namespace Viewer
             std::vector<PatchSkinSnapshot> SkinSnapshots;
             std::vector<float> SkinPaletteErrors;
             std::vector<RemainLengthTable> RemainLengthTables; // A만 채운다.
+            std::vector<BreakRequest> Breaks; // Bodies.Roots의 P마다 요청 시점 세대로 준비한 incoming break이다.
         };
-        std::unique_ptr<NestedRequestPlan> m_NestedPlan; // CA-4e4a는 소유권 성공 뒤 body 상태만 소비한다.
-        bool m_NestedBodiesActive = false; // 압축 뒤 게시를 차단할 요청 단위 표시이다.
+        std::unique_ptr<NestedRequestPlan> m_NestedPlan; // 소유권 성공 뒤 body 상태와 P별 break를 소비한다.
+        bool m_NestedBodiesActive = false; // 소유권이 nested body로 전환된 요청 단위 표시이다.
         bool m_NestedPlanPending = false; // 집합 차이를 발견한 뒤 계획 성공 또는 실패 진단까지 유지한다.
         // 별도 계획을 비우고 아직 준비하지 못한 중첩 입력의 실패를 한 번만 진단한다.
         void ClearNestedPlan(const char* reason = nullptr);

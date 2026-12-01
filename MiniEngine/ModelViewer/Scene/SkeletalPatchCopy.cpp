@@ -3700,6 +3700,48 @@ namespace Viewer
             }
         }
 
+        // 유효한 -ma-nested 1 요청만 nested P별 incoming break를 준비하며 nested 0 경로는 건드리지 않는다.
+        if (g_MANested && m_NestedPlan && m_NestedPlan->Bodies.NestedBodies)
+        {
+            // P가 하나뿐이거나 물리가 없으면 nested 계획만 버리고 기존 dedup 경로로 진행한다.
+            const auto& roots = m_NestedPlan->Bodies.Roots;
+            const char* breakFailure = nullptr;
+            const char* fallback = !physics ? "no-physics" : roots.size() < 2 ? "single-p" : nullptr;
+            std::vector<BreakRequest> breaks;
+
+            // 모든 P의 incoming이 Ok여야 하며 owner와 세대는 최초 요청 값을 그대로 쓴다.
+            for (size_t i = 0; !fallback && i < roots.size(); ++i)
+            {
+                const auto incoming = physics->GetSkeletalPhysics().FindIncomingJoint(target->GetId(), roots[i]);
+                if (incoming.Status != IncomingJointStatus::Ok)
+                {
+                    breakFailure = "Incoming not OK";
+                    PatchLog("MANEST break-prep failed P=%u incoming=%u\n", roots[i], unsigned(incoming.Status));
+                    break;
+                }
+                auto request = m_Break;
+                request.JointId = incoming.JointId;
+                breaks.push_back(request);
+            }
+
+            // 계획 폐기는 진단 옵션과 무관하게 한 줄 남기고 dedup 요청을 계속한다.
+            if (fallback)
+            {
+                ClearNestedPlan();
+                PatchLog("MANEST fallback reason=%s\n", fallback);
+            }
+
+            // Incoming 실패는 부분 게시를 막기 위해 요청 전용 상태를 비우고 최종 거절한다.
+            else if (breakFailure)
+            {
+                PatchLog("MANEST rejected reason=%s\n", breakFailure);
+                FinishRejectedRequest(breakFailure);
+                return;
+            }
+            else
+                m_NestedPlan->Breaks = std::move(breaks);
+        }
+
         // 현재 GPU 입력과 일치하는 유효 선택만 segment 또는 말단으로 기록한다.
         if (!influence) PatchLog("Skeletal patch target=%s NodeId=%u kind=%s child=%u intersection=(%.6f, %.6f, %.6f)\n",
             target->GetName().c_str(), selected.NodeId, selected.Kind == SegmentJointKind::Segment ? "segment" : "leaf",
@@ -5016,6 +5058,17 @@ namespace Viewer
         // 새 A/B는 이번 절단 이전 이력만 따라잡고 기존 Frozen 값은 보존한다.
         for (const auto& record : m_DetachHistory)
             ApplyDetachRecord(owner, source, nullptr, record, request, &newPieces);
+
+        // nested 후보는 선택 자식 root와 P를 가진 기록 그대로 성공 게시 뒤에만 이력에 넣는다.
+        for (auto& record : m_NestedDetach)
+        {
+            m_DetachHistory.push_back(std::move(record));
+            if (!CutPerf::Quiet())
+                PatchLog("SKINSTALE record owner=%llu cut=%llu root=%u ownP=%u\n", owner.GetId(), request,
+                    m_DetachHistory.back().RootNode, m_DetachHistory.back().OwnP);
+            ApplyDetachRecord(owner, source, newA, m_DetachHistory.back(), request);
+        }
+        m_NestedDetach.clear();
 
         // 모든 root는 같은 요청 시점 입력을 쓰며 성공 게시 뒤에만 이력에 들어간다.
         for (uint32_t root : m_PendingDetachRoots)
@@ -6954,12 +7007,29 @@ namespace Viewer
                 auto& state = *m_NestedPlan;
                 if (state.Bodies.ChildSides.size() != bodyCount || state.Attachments.size() != bodyCount
                     || state.PieceIds.size() != bodyCount || state.SkinSnapshots.size() != bodyCount
-                    || state.SkinPaletteErrors.size() != bodyCount || state.RemainLengthTables.size() != bodyCount)
+                    || state.SkinPaletteErrors.size() != bodyCount || state.RemainLengthTables.size() != bodyCount
+                    || state.Breaks.size() + 1 != bodyCount || bodyCount < 3)
                     throw std::runtime_error("nested-state-count-mismatch");
+
+                // 요청 뒤 CheckPatchSkin이 확정한 MeshNode·허용 여부를 body별 snapshot에 이어받는다.
+                if (m_SkinSnapshots.empty())
+                    throw std::runtime_error("nested-skin-snapshot-missing");
+                for (auto& snapshot : state.SkinSnapshots)
+                {
+                    snapshot.MeshNode = m_SkinSnapshots[0].MeshNode;
+                    snapshot.MeshNodeAtCut = m_SkinSnapshots[0].MeshNodeAtCut;
+                    snapshot.SkinningAllowed = m_SkinSnapshots[0].SkinningAllowed;
+                }
 
                 // 할당이 필요한 복사를 끝낸 뒤 예외 없는 교환으로 표와 body 상태를 함께 확정한다.
                 auto sides = state.Bodies.ChildSides;
                 m_BodySides.swap(sides);
+                m_MultiBreaks.swap(state.Breaks);
+
+                // 다중 게시로 전환하고 nested는 P별 자식 root 후보를 쓰므로 dedup P 목록을 비운다.
+                m_MultiPrepare = true;
+                m_PendingDetachRoots.clear();
+
                 m_Attachments.swap(state.Attachments);
                 m_PieceIds.swap(state.PieceIds);
                 m_SkinSnapshots.swap(state.SkinSnapshots);
@@ -7606,6 +7676,7 @@ namespace Viewer
         m_NestedPlan.reset();
         m_NestedPlanPending = false;
         m_NestedBodiesActive = false;
+        m_NestedDetach.clear();
 
         // 유효 nested 요청의 폴백은 항상 기록하고 기본 경로의 진단 조건은 유지한다.
         if (unavailable && g_MANested)
@@ -7882,6 +7953,7 @@ namespace Viewer
         m_DemoPublished = true;
         m_CaptureRequest = m_Demo;
         DiscardPreparedBodies(scene);
+        ClearNestedPlan();
         return true;
     }
 
@@ -7958,7 +8030,7 @@ namespace Viewer
         }
     }
 
-    // 중첩 압축 결과는 게시 전에 안전 거절하고 기존 몸체 준비·큐 실패는 HUD에 남긴다.
+    // 중첩 압축 결과도 기존 다중 batch 게시로 이어가고 몸체 준비·큐 실패는 HUD에 남긴다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
         // 성능 로그에 마무리 단계 시작 시각과 CPU 구간을 남긴다.
@@ -7979,13 +8051,21 @@ namespace Viewer
 
         if (result.Status == CutResultStatus::Published)
         {
-            // CA-4e4b 연결 전에는 성공한 중첩 압축도 break·detach·mask 게시 없이 폐기한다.
+            // 중첩 압축은 body·break 대응을 확인하고 기존 다중 게시 경로로 이어간다.
             if (m_NestedBodiesActive)
             {
                 const auto* compacted = GetBodyResult();
                 if (!compacted)
                 {
                     RejectCutResult(scene, "nested compaction failed");
+                    return;
+                }
+                if (!m_MultiPrepare || m_MultiBreaks.size() + 1 != m_BodySides.size()
+                    || compacted->Triangles.size() != m_BodySides.size())
+                {
+                    PatchLog("MANEST rejected reason=body-mismatch bodies=%zu breaks=%zu\n",
+                        m_BodySides.size(), m_MultiBreaks.size());
+                    RejectCutResult(scene, "nested body mismatch");
                     return;
                 }
                 WritePatchLogSafely([&]()
@@ -7997,8 +8077,6 @@ namespace Viewer
                     PatchLog("MANEST bodies=%zu tris=[%s]\n", compacted->Triangles.size(), triangles.str().c_str());
                     return std::string();
                 });
-                RejectCutResult(scene, "nested publish pending");
-                return;
             }
 
             // body 0/1은 A/B이며 cutter side 순서와 독립이다.
@@ -8022,6 +8100,14 @@ namespace Viewer
                             return;
                         }
                         PrepareMultiPublication(scene);
+
+                        // nested 게시 후보는 큐 제출 전에 만들고 P 수와 맞지 않으면 제출하지 않는다.
+                        if (m_NestedBodiesActive)
+                        {
+                            m_NestedDetach = BuildNestedDetachRecords();
+                            if (m_NestedDetach.size() != m_MultiBreaks.size())
+                                throw std::runtime_error("nested detach record mismatch");
+                        }
                     }
                     if (!GetBodyResult())
                     {

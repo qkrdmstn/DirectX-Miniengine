@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2·CA-4e3 완료, CA-4e4a 리뷰 반영·CPU D/R PASS(이 커밋); Release 빌드 접근 거부로 현 소스 런타임 검증 미완료
+﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2·CA-4e3·CA-4e4a 완료, CA-4e4b nested break·detach·게시 연결 구현(이 커밋), CPU D/R PASS; 빌드·런타임 검증은 호출자 몫이라 미완료
 
 # CA-4d/4e 중첩 P 분리 결정
 
@@ -31,7 +31,7 @@
 | CA-4e3 | 완료: P별 자식 root record 생성 함수(게시 미연결)와 자기 P 제외·순서 무관 적용 | CPU Debug/Release 각각 654 PASS: 6순열·반복·재절단·다른 owner·SourceFrozen·dedup 동등; Release 회귀 8/8, CutAnywhere on·off SKINSTALE 0·07/08 유지; 리뷰 should 2(빌더·실제 재절단 테스트 부재)는 CA-4e4 런타임(셀 03·07/08)으로 확인 |
 | CA-4e4 | 통합(4e4a·4e4b로 분할): 소유권 body 확장 → nested break 요청 → `ConsumeMultiBreak` 게시 | 아래 완료 조건 |
 | CA-4e4a | 구현·리뷰 반영(이 커밋): `-ma-nested 1` 소유권 body 확장·요청 pose 상태 소비, 압축 성공 뒤 안전 거절·계획 실패 사유 상시 기록 | CPU D/R PASS; Release 빌드 접근 거부. 기존 exe 회귀 8/8·CutAnywhere on/nested/off CRASH 0, 셀 03 두 모델 bodies=4·안전 거절; 현 소스 런타임·장면 전후 직접 비교 미완료 |
-| CA-4e4b | 예정: nested break requests + nested detach records + `ConsumeMultiBreak` publish | 아래 완료 조건 및 셀 03·07/08·강제 실패·stale |
+| CA-4e4b | 구현(이 커밋): nested break requests + nested detach records + `ConsumeMultiBreak` publish | CPU 4종 D/R PASS; 아래 완료 조건 및 셀 03·07/08·강제 실패·stale은 런타임 미실행 |
 
 ## 완료 조건
 
@@ -98,3 +98,11 @@
 - nested 셀 03: Xbot `MANEST bodies=4 tris=[0:2914 1:98 2:82 3:84]`, CesiumMan `MANEST bodies=4 tris=[0:206 1:345 2:46 3:50]`. 둘 다 `cut=0 outcome=rejected reason="nested publish pending"`이며 게시 로그가 없다. 소스의 `FinishCutResult` → `RejectCutResult`는 break·mask 게시 전에 숨긴 준비물을 폐기한다. 장면 전체의 전후 상태를 직접 비교하는 런타임 로그는 없어 실제 불변성 검증은 미완료로 남긴다.
 - 장치 레지스트리에서 NVIDIA GeForce MX450(32.0.15.9186), Intel Iris Xe(27.20.100.9415)를 확인했다. 실제 선택 어댑터는 이번 patch 로그에 없어 확정하지 않았다.
 - 남은 검증: 빌드 쓰기 권한을 해결한 뒤 현 소스의 Release 빌드·런타임, diag off/Quiet의 계획 실패 주입과 장면 전후 직접 비교. 척추 body의 팔 경계 길이 보정과 실제 nested 분리·게시는 후속 범위다.
+
+## CA-4e4b 구현 근거
+
+- `RequestBody`는 nested 계획 성공 뒤 `Bodies.Roots` 순서로 `FindIncomingJoint`를 호출해 P별 `BreakRequest`를 `NestedRequestPlan::Breaks`에 준비한다. owner·rig/topology 세대는 요청 시점 `m_Break` 값을 유지한다. incoming이 Ok가 아니거나 P가 2개 미만이면 `MANEST break-prep failed`/`MANEST rejected` 로그 뒤 `FinishRejectedRequest`로 거절하며 dedup으로 줄이지 않는다.
+- `PrepareOwnership` nested 성공 분기가 body 상태와 함께 `m_MultiBreaks`를 교환하고 `m_MultiPrepare=true`로 전환한다(dedup 하나였던 요청 포함). dedup P용 `m_PendingDetachRoots`는 비운다. 개수 불일치·body 3개 미만은 `nested-state-count-mismatch` 폴백이다.
+- `FinishCutResult`는 `MANEST bodies=` 로그 뒤 `nested publish pending` 거절을 제거하고 기존 `PrepareMultiBodies`→`PrepareMultiPublication`→`QueueBreaks` 한 배치 경로를 쓴다. 큐 제출 전에 `BuildNestedDetachRecords()` 후보를 `m_NestedDetach`에 만들고 P 수와 다르면 제출하지 않고 거절한다.
+- `PublishDetachRecord`는 `ConsumeMultiBreak`가 전체 Applied일 때만 `m_NestedDetach`(RootNode=선택 자식, OwnP=P)를 이력에 넣고 `ApplyDetachRecord`로 소비한다. `ClearNestedPlan`이 후보도 비우므로 거절·Reset·다음 요청에서 정리되고 게시 이력은 보존된다. 성공 게시 끝에서도 `ClearNestedPlan()`을 호출한다.
+- `-ma-nested 0`·owner off·dedup 게시는 코드 경로가 같다. CPU 테스트 소스는 변경하지 않았고 헤더의 cl 명령으로 ComponentOwnershipTests·SkeletalPatchTests(654)·BoundaryBreakTests(71)·SkeletalBreakTests(1085)를 Debug/Release 모두 통과했다. 산출물은 `%TEMP%/CA4e4b/`. MSBuild·런타임은 미실행이다.

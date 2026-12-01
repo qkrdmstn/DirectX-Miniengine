@@ -2,7 +2,9 @@
 
 # 현재 Scene과 유한 평면 코드 지도
 
-CA-4e4a(미커밋, base `55321d7b`): `SkeletalPatchCopy::EnableComponentOwnership`은 유효 owner에서만 `-ma-nested 1`을 허용한다. `PrepareOwnership`은 `ComponentOwnership::Input::BodyP`로 nested P별 body와 양쪽 표를 만들고 요청 pose의 body 상태를 소비한다. 빈 P는 기존 Missing 재시도를 쓰며 `FinishCutResult`는 압축 성공 로그 뒤 `nested publish pending`으로 무변경 거절한다. break·detach·`ConsumeMultiBreak` 게시 연결은 CA-4e4b다. CPU 소유권·SkeletalPatch 테스트 D/R PASS, GPU·런타임 미실행([결정](../GPU/CutAnyDirectionNested.md)).
+CA-4e4b(이 커밋, base `608e2a7a`): `RequestBody`가 nested P별 `BreakRequest`를 `NestedRequestPlan::Breaks`에 준비하고(실패는 `FinishRejectedRequest` 거절), `PrepareOwnership` nested 성공이 `m_MultiBreaks`·`m_MultiPrepare`를 전환한다. `FinishCutResult`는 `nested publish pending` 거절 없이 기존 다중 batch 경로로 게시하며 `BuildNestedDetachRecords` 후보(`m_NestedDetach`)를 큐 제출 전에 만들고 `PublishDetachRecord`가 전체 Applied 뒤 소비한다. CPU 4종 D/R PASS, 빌드·런타임 미실행.
+
+CA-4e4a(base `55321d7b`): `SkeletalPatchCopy::EnableComponentOwnership`은 유효 owner에서만 `-ma-nested 1`을 허용한다. `PrepareOwnership`은 `ComponentOwnership::Input::BodyP`로 nested P별 body와 양쪽 표를 만들고 요청 pose의 body 상태를 소비한다. 빈 P는 기존 Missing 재시도를 쓰며 `FinishCutResult`는 압축 성공 로그 뒤 `nested publish pending`으로 무변경 거절한다. break·detach·`ConsumeMultiBreak` 게시 연결은 CA-4e4b다. CPU 소유권·SkeletalPatch 테스트 D/R PASS, GPU·런타임 미실행([결정](../GPU/CutAnyDirectionNested.md)).
 
 CA-4e2: `SegmentJointSelection.h`의 `BuildNestedBodyPlan`은 유효 owner·집합 차이가 있을 때 MASEL 순서와 body별 반공간·nearest-P 그룹을 만든다. `SkeletalPatchCopy::RequestBody`는 요청 pose의 attachment·skin snapshot·Frozen·AnimFollow·A 전용 길이표를 `m_NestedPlan`에 별도 보관하고 loop 진단에서 MANEST를 남긴다. 기존 dedup 소유권·break·준비·게시 경로는 이 계획을 소비하지 않는다([결정](../GPU/CutAnyDirectionNested.md)).
 
