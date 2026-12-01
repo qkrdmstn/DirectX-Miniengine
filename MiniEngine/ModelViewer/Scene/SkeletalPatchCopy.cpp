@@ -6910,6 +6910,7 @@ namespace Viewer
     }
 
     // 요청 pose에 고정한 독립 body 상태를 A/B 뒤에 붙이고 게시 전 종류 불변식을 확정한다.
+    // 단일 break 요청은 독립 body와 함께 게시하도록 다중 게시 상태로 바꾼다.
     void SkeletalPatchCopy::PrepareIndependentState(size_t breakCount, size_t independentCount)
     {
         // 독립 body가 없는 요청의 배열과 분기는 기존 상태 그대로 유지한다.
@@ -6921,6 +6922,7 @@ namespace Viewer
             throw std::runtime_error("independent state count mismatch");
 
         // 요청 snapshot의 팔레트만 남기고 부착 보정과 애니메이션 추종을 제거한다.
+        // 현재 게시는 압축 Data를 직접 쓰므로 이 snapshot은 배열 크기 일치용이며, CA-4f3b의 JointsAtCut 오차 진단에서 쓸 예정이다.
         auto snapshot = m_SkinSnapshots.front();
         snapshot.Frozen.assign(snapshot.JointsAtCut.size(), 1);
         snapshot.AttachNode = UINT32_MAX;
@@ -6937,6 +6939,13 @@ namespace Viewer
         m_SkinPaletteErrors.resize(count, 0);
         m_BodySides.resize(count, UINT32_MAX);
         m_BodyKinds = ComponentOwnership::BuildBodyKinds(uint32_t(breakCount), uint32_t(independentCount));
+
+        // 단일 break 요청도 독립 body 게시는 다중 게시 경로를 쓰도록 break 하나를 목록으로 옮긴다.
+        if (m_MultiBreaks.empty() && breakCount == 1 && m_BreakReady)
+        {
+            m_MultiBreaks.push_back(m_Break);
+            m_MultiPrepare = true;
+        }
     }
 
     // 저장된 소유권 계획을 소비하고 독립 성분을 A/B 뒤에 배정하며 부분 제거는 Missing으로 반환한다.
@@ -7901,7 +7910,11 @@ namespace Viewer
                 << " reason=\"" << failure << "\" uncapped=" << m_Retry.Uncapped
                 << " uncapped_known=" << m_Retry.UncappedKnown << " SKINSTALE=" << m_Retry.SkinStale
                 << " skin_checked=" << m_Retry.SkinChecked << " first_ms=" << first
-                << " retry_ms=" << retry << " total_ms=" << now - m_Retry.StartedMs << '\n';
+                << " retry_ms=" << retry << " total_ms=" << now - m_Retry.StartedMs;
+
+            // 충돌 없이 게시한 독립 body가 있는 요청만 표식을 붙여 기존 줄을 그대로 둔다.
+            if (m_Retry.IndepNoCollision) line << " collision=unavailable";
+            line << '\n';
             return line.str();
         });
     }
@@ -7957,11 +7970,92 @@ namespace Viewer
         m_MultiPieces.clear();
     }
 
-    // batch 제출 전에 A/B 게시를 준비하며 독립 body의 미구현 게시는 차단한다.
+    // 독립 조각의 선택 section 위치를 읽어 kdop 충돌을 만들고 실패하면 빈 충돌로 false를 돌려준다.
+    // 위치 읽기와 형상 생성은 부착 해제 조각의 충돌과 같은 CuttingSystem 함수를 쓴다.
+    static bool BuildIndependentCollision(const GeometryRevision& revision, MiniCollision::AggregateGeom& out)
+    {
+        // 실패는 빈 충돌로 격리해 조각 게시를 계속 허용한다.
+        out.ConvexElems.clear();
+        try
+        {
+            // 생성 geometry와 선택 section의 정점 범위를 먼저 검증한다.
+            const auto& generated = revision.GetGenerated();
+            if (!generated)
+                throw std::runtime_error("Independent geometry is not generated");
+            auto& data = const_cast<ByteAddressBuffer&>(revision.GetDataBuffer());
+            size_t bytes = 0;
+            for (const auto& section : revision.GetSections())
+            {
+                const auto& mesh = generated->Meshes.at(section.SourceMesh);
+                if (mesh.vbStride < sizeof(DirectX::XMFLOAT3) || mesh.vbSize % mesh.vbStride != 0
+                    || uint64_t(mesh.vbOffset) + mesh.vbSize > data.GetBufferSize())
+                    throw std::runtime_error("Invalid independent section range");
+                bytes += mesh.vbSize;
+            }
+            if (!bytes || bytes > UINT32_MAX)
+                throw std::runtime_error("Invalid independent vertex count");
+
+            // section마다 정점 범위를 복사하고 복사 완료까지 한 번 동기화한다.
+            ReadbackBuffer readback;
+            readback.Create(L"Independent positions", uint32_t(bytes), 1);
+            auto& read = GraphicsContext::Begin(L"Read independent collision positions");
+            read.TransitionResource(data, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            size_t offset = 0;
+            for (const auto& section : revision.GetSections())
+            {
+                const auto& mesh = generated->Meshes[section.SourceMesh];
+                read.CopyBufferRegion(readback, offset, data, mesh.vbOffset, mesh.vbSize);
+                offset += mesh.vbSize;
+            }
+            read.TransitionResource(data, D3D12_RESOURCE_STATE_GENERIC_READ);
+            read.Finish(true);
+
+            // stride를 따라 위치 float3만 옮긴 뒤 즉시 매핑을 해제한다.
+            std::vector<MiniCollision::Vec3d> points;
+            const auto* bytesData = static_cast<const uint8_t*>(readback.Map());
+            offset = 0;
+            for (const auto& section : revision.GetSections())
+            {
+                const auto& mesh = generated->Meshes[section.SourceMesh];
+                for (size_t vertex = 0; vertex < mesh.vbSize / mesh.vbStride; ++vertex)
+                {
+                    DirectX::XMFLOAT3 position;
+                    std::memcpy(&position, bytesData + offset + vertex * mesh.vbStride, sizeof(position));
+                    points.push_back({ position.x, position.y, position.z });
+                }
+                offset += mesh.vbSize;
+            }
+            readback.Unmap();
+
+            // 읽은 위치로 kdop 충돌을 만든다.
+            CuttingSystem::BuildCollisionFromPoints(points, out);
+            return true;
+        }
+        catch (const std::exception& error)
+        {
+            // 진단 길이를 제한하고 부분 생성된 형상은 버린다.
+            PatchLog("MAINDEP collision failed: %.160s\n", error.what());
+        }
+        catch (...)
+        {
+            // 알 수 없는 실패도 게시 전체의 거절로 전파하지 않는다.
+            PatchLog("MAINDEP collision failed: unknown exception\n");
+        }
+        out.ConvexElems.clear();
+        return false;
+    }
+
+    // batch 제출 전에 A/B 부착 조각과 독립 Static 조각의 게시를 준비한다.
+    // 독립 조각은 요청 pose의 Data를 그대로 쓰므로 준비 조건이 어긋나면 장면 불변 거절로 끝낸다.
     void SkeletalPatchCopy::PrepareMultiPublication(Scene& scene)
     {
-        // 독립 body는 굽기 구현 전까지 부착 조각으로 게시할 수 없다.
-        if (!m_BodyKinds.empty()) throw std::runtime_error("indep publish pending");
+        // 이번 시도의 충돌 없는 독립 조각 수는 게시 전까지 로컬 멤버로만 센다.
+        m_IndepNoCollisionPending = 0;
+
+        // 독립 종류 표와 준비 ID 수가 어긋나면 굽기 입력이 준비되지 않은 것으로 거절한다.
+        // 굽기는 생략했지만 결정 4의 거절 이름(indep bake not ready)을 유지한다.
+        if (!m_BodyKinds.empty() && m_BodyKinds.size() != m_PreparedIds.size())
+            throw std::runtime_error("indep bake not ready");
 
         // 원본 owner와 숨긴 몸체의 대응을 확인한다.
         auto* owner = scene.FindObject(m_Break.Owner);
@@ -7993,13 +8087,42 @@ namespace Viewer
             {
                 throw std::runtime_error("MI4h2 invalid piece world");
             }
-            piece->SetInheritedCollision({}, piece->GetGeometry()->GetId(), "node attached");
-            piece->Attachment = std::make_unique<NodeAttachment>(m_Attachments[body]);
-            piece->PatchSkin = prepared->PatchSkin;
-            piece->ActivatePatchSkin();
+            const bool independent = !m_BodyKinds.empty() && m_BodyKinds[body] == ComponentOwnership::BodyKind::Independent;
+            if (independent)
+            {
+                // 요청 pose의 압축 Data를 그대로 쓰는 월드 독립 Static이며 부착과 skin은 두지 않는다.
+                // 굽기는 생략했지만 결정 4의 거절 이름(indep bake not ready)을 유지한다.
+                if (!prepared->GetGeometry()->IsGenerated())
+                    throw std::runtime_error("indep bake not ready");
+
+                // 충돌은 같은 geometry의 component-local 위치로 만들고 실패하면 충돌 없이 게시한다.
+                MiniCollision::AggregateGeom collision;
+                const bool built = BuildIndependentCollision(*piece->GetGeometry(), collision);
+                piece->SetInheritedCollision(std::move(collision), piece->GetGeometry()->GetId(),
+                    built ? "detached kdop" : "collision unavailable");
+                if (!built) ++m_IndepNoCollisionPending;
+            }
+            else
+            {
+                // A/B는 기존처럼 노드에 부착하고 skin을 활성화한다.
+                piece->SetInheritedCollision({}, piece->GetGeometry()->GetId(), "node attached");
+                piece->Attachment = std::make_unique<NodeAttachment>(m_Attachments[body]);
+                piece->PatchSkin = prepared->PatchSkin;
+                piece->ActivatePatchSkin();
+            }
             piece->PublishVisible = true;
             m_PieceIds[body] = piece->GetId();
             m_MultiPieces.push_back(std::move(piece));
+        }
+
+        // 독립 body가 있는 요청만 ComponentId 중복을 검사해 기존 경로에는 할당을 더하지 않는다.
+        if (!m_BodyKinds.empty())
+        {
+            std::set<ComponentId> uniqueIds;
+            for (const auto& piece : m_MultiPieces)
+                uniqueIds.insert(piece->GetId());
+            if (uniqueIds.size() != m_MultiPieces.size())
+                throw std::runtime_error("indep component id duplicated");
         }
     }
 
@@ -8068,6 +8191,29 @@ namespace Viewer
             owner->CommitMeshComponent(std::move(piece));
         }
 
+        // 독립 body가 있는 요청은 게시한 Static 조각 수와 압축 삼각형 수를 한 줄 남긴다.
+        if (!m_BodyKinds.empty())
+        {
+            // 게시가 성공한 요청에서만 충돌 없는 독립 조각 수를 MASTAT 집계로 옮긴다.
+            m_Retry.IndepNoCollision = m_IndepNoCollisionPending;
+
+            WritePatchLogSafely([&]()
+            {
+                // 진단 문자열 할당·출력 실패도 게시 완료 경로를 막지 않는다.
+                const auto* compacted = GetBodyResult();
+                std::ostringstream triangles;
+                size_t independent = 0;
+                for (size_t body = 0; body < m_BodyKinds.size(); ++body)
+                {
+                    independent += m_BodyKinds[body] == ComponentOwnership::BodyKind::Independent;
+                    triangles << (body ? " " : "") << body << ":" << (compacted ? compacted->Triangles[body] : 0u);
+                }
+                PatchLog("MAINDEP publish bodies=%zu independent=%zu tris=[%s] collisionUnavailable=%u bake=request-pose-data\n",
+                    published, independent, triangles.str().c_str(), m_Retry.IndepNoCollision);
+                return std::string();
+            });
+        }
+
         // 성공한 batch의 root별 이력을 기존 패치와 새 조각에 같은 규칙으로 적용한다.
         PublishDetachRecord(scene, *owner, *source, owner->FindMeshComponent(m_PieceIds.front()), m_PieceIds, publishedRequest);
         auto& context = GraphicsContext::Begin(L"Publish multi skeletal pieces");
@@ -8117,12 +8263,9 @@ namespace Viewer
         return true;
     }
 
-    // A/B 압축 몸체의 숨긴 skin을 검증하고 독립 body는 굽기 단계 구현을 기다린다.
+    // A/B 압축 몸체의 숨긴 skin을 검증하고 독립 body는 skin 없이 준비 ID만 확보한다.
     void SkeletalPatchCopy::PrepareMultiBodies(Scene& scene)
     {
-        // 독립 snapshot에는 부착 노드가 없으므로 기존 skin 준비에 넘기지 않는다.
-        if (!m_BodyKinds.empty()) throw std::runtime_error("indep publish pending");
-
         // 강제 revision 불일치에서도 원본을 건드리지 않고 기존 거절 경로를 검증한다.
         uint32_t stale = 0;
         CommandLineArgs::GetInteger(L"skeletal-multi-stale", stale);
@@ -8164,6 +8307,13 @@ namespace Viewer
             piece.PublishVisible = false;
             m_PreparedIds[body] = piece.GetId();
 
+            // 독립 snapshot에는 부착 노드가 없으므로 skin 준비 없이 숨긴 조각만 남긴다.
+            if (body < m_BodyKinds.size() && m_BodyKinds[body] == ComponentOwnership::BodyKind::Independent)
+            {
+                PatchLog("MAINDEP body=%u tris=%u static prepared visible=0\n", body, compacted->Triangles[body]);
+                continue;
+            }
+
             // 명시 실패 진단은 첫 몸체 준비 후 두 번째 snapshot의 skin을 거절한다.
             uint32_t fail = 0;
             CommandLineArgs::GetInteger(L"skeletal-multi-fail", fail);
@@ -8193,7 +8343,7 @@ namespace Viewer
         }
     }
 
-    // 계획별 압축 결과를 소비하고 독립 body는 게시 전에 장면 불변 거절로 끝낸다.
+    // 계획별 압축 결과를 소비하고 독립 body는 A/B와 같은 다중 게시 경로에서 Static 조각으로 게시한다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
         // 성능 로그에 마무리 단계 시작 시각과 CPU 구간을 남긴다.
@@ -8214,42 +8364,15 @@ namespace Viewer
 
         if (result.Status == CutResultStatus::Published)
         {
-            // 독립 계획은 압축 성공과 break/B 대응을 확인하고 게시·mask·break 전에 거절한다.
+            // 독립 계획은 압축 성공과 break/B 대응을 확인하고 어긋나면 게시·mask·break 전에 거절한다.
             if (!m_BodyKinds.empty())
             {
                 const auto* compacted = GetBodyResult();
                 const size_t breaks = m_MultiBreaks.empty() ? size_t(m_BreakReady) : m_MultiBreaks.size();
-                if (!compacted || !ComponentOwnership::ValidateBodyPlan(m_BodyKinds, breaks, compacted->Triangles.size())
+                if (!compacted || !m_MultiPrepare || !ComponentOwnership::ValidateBodyPlan(m_BodyKinds, breaks, compacted->Triangles.size())
                     || compacted->Triangles.size() != m_BodySides.size())
                 {
                     RejectCutResult(scene, "independent body mismatch");
-                    return;
-                }
-
-                // 압축된 독립 조각은 숨긴 owner에만 ID를 발급하고 skin·물리 부착 없이 폐기한다.
-                try
-                {
-                    auto* staging = scene.FindObject(m_CopyOwner);
-                    if (!staging) throw std::runtime_error("Cut staging owner missing");
-                    const auto revision = GeometryRevision::FromGenerated(compacted->Geometry);
-                    for (size_t body = 0; body < m_BodyKinds.size(); ++body)
-                    {
-                        if (m_BodyKinds[body] != ComponentOwnership::BodyKind::Independent) continue;
-                        auto& piece = staging->AddMeshComponent(revision->SelectSections(compacted->Sections.at(body)));
-                        piece.PublishVisible = false;
-                        m_PieceIds.at(body) = piece.GetId();
-                    }
-                }
-                catch (const std::exception& error)
-                {
-                    // ID 준비 실패도 원본을 바꾸지 않는 공통 거절로 끝낸다.
-                    RejectCutResult(scene, error.what());
-                    return;
-                }
-                catch (...)
-                {
-                    // 비표준 할당 실패도 숨긴 owner를 정리한다.
-                    RejectCutResult(scene, "independent ID preparation failed");
                     return;
                 }
 
@@ -8269,10 +8392,8 @@ namespace Viewer
                 }
                 catch (...)
                 {
-                    // 로그 실패와 무관하게 미구현 게시는 정상 거절한다.
+                    // 로그 실패와 무관하게 아래 다중 게시 경로로 이어간다.
                 }
-                RejectCutResult(scene, "indep publish pending");
-                return;
             }
 
             // 중첩 압축은 body·break 대응을 확인하고 기존 다중 게시 경로로 이어간다.
@@ -8284,7 +8405,7 @@ namespace Viewer
                     RejectCutResult(scene, "nested compaction failed");
                     return;
                 }
-                if (!m_MultiPrepare || m_MultiBreaks.size() + 1 != m_BodySides.size()
+                if (!m_MultiPrepare || (m_BodyKinds.empty() && m_MultiBreaks.size() + 1 != m_BodySides.size())
                     || compacted->Triangles.size() != m_BodySides.size())
                 {
                     PatchLog("MANEST rejected reason=body-mismatch bodies=%zu breaks=%zu\n",

@@ -595,6 +595,68 @@ namespace Viewer
         return processed != 0;
     }
 
+    // 컴포넌트 로컬 위치 집합에서 kdop 충돌을 만들고, 퇴화 입력은 1mm 이상 두께의 bounds box로 대체한다.
+    // 위치가 비었거나 유한하지 않거나 부피가 없으면 예외를 던진다.
+    void CuttingSystem::BuildCollisionFromPoints(const std::vector<MiniCollision::Vec3d>& points, MiniCollision::AggregateGeom& out)
+    {
+        // 빈 입력은 첫 점 참조 전에 거절한다.
+        if (points.empty())
+            throw std::runtime_error("Invalid detached vertex count");
+        out.ConvexElems.clear();
+
+        // 유한 위치의 bounds와 가장 긴 기준선을 구한다.
+        using namespace MiniCollision;
+        Vec3d lo = points[0];
+        Vec3d hi = points[0];
+        Vec3d axis{};
+        for (const auto& point : points)
+        {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+                throw std::runtime_error("Nonfinite detached position");
+            lo = { std::min(lo.x, point.x), std::min(lo.y, point.y), std::min(lo.z, point.z) };
+            hi = { std::max(hi.x, point.x), std::max(hi.y, point.y), std::max(hi.z, point.z) };
+            const Vec3d delta = point - points[0];
+            if (Dot(delta, delta) > Dot(axis, axis))
+                axis = delta;
+        }
+
+        // DOP 팽창이 평탄한 입력을 숨기지 않도록 원래 점 집합의 차원을 검사한다.
+        Vec3d normal{};
+        for (const auto& point : points)
+        {
+            const Vec3d cross = Cross(axis, point - points[0]);
+            if (Dot(cross, cross) > Dot(normal, normal))
+                normal = cross;
+        }
+        double height = 0;
+        for (const auto& point : points)
+            height = std::max(height, std::abs(Dot(normal, point - points[0])));
+        const bool flat = height <= std::sqrt(Dot(normal, normal)) * 1.0e-12;
+        const bool generated = GenerateKDop18(points, out);
+        if (points.size() >= 4 && !flat && generated && TotalVolume(out) > 0)
+            return;
+
+        // 퇴화 입력은 각 축 두께가 최소 1mm인 bounds box로 대체한다.
+        const Vec3d center = (lo + hi) * 0.5;
+        const Vec3d half = { std::max((hi.x - lo.x) * 0.5, 0.0005),
+            std::max((hi.y - lo.y) * 0.5, 0.0005), std::max((hi.z - lo.z) * 0.5, 0.0005) };
+        out.ConvexElems.clear();
+        out.ConvexElems.resize(1);
+        auto& box = out.ConvexElems[0];
+        for (uint32_t i = 0; i < 8; ++i)
+            box.VertexData.push_back(center + Vec3d{ (i & 1) ? half.x : -half.x,
+                (i & 2) ? half.y : -half.y, (i & 4) ? half.z : -half.z });
+
+        // 얇은 상자도 병합 오차 없이 닫힌 바깥 감김 삼각형과 경계를 보존한다.
+        box.IndexData = { 0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6,
+            0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7,
+            0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5 };
+        box.UpdateBoundsOnly();
+        if (box.GetVolume() > 0)
+            return;
+        throw std::runtime_error("Detached bounds box has no volume");
+    }
+
     // 완료된 결과의 실제 section 위치만 읽어 부착 해제 조각의 CPU 충돌을 만든다.
     bool CuttingSystem::BuildDetachedCollision(MeshCutting::CutJob& job, uint32_t side, MiniCollision::AggregateGeom& out)
     {
@@ -650,57 +712,9 @@ namespace Viewer
             }
             readback.Unmap();
 
-            // 유한 위치의 bounds와 가장 긴 기준선을 구한다.
-            using namespace MiniCollision;
-            Vec3d lo = points[0];
-            Vec3d hi = points[0];
-            Vec3d axis{};
-            for (const auto& point : points)
-            {
-                if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
-                    throw std::runtime_error("Nonfinite detached position");
-                lo = { std::min(lo.x, point.x), std::min(lo.y, point.y), std::min(lo.z, point.z) };
-                hi = { std::max(hi.x, point.x), std::max(hi.y, point.y), std::max(hi.z, point.z) };
-                const Vec3d delta = point - points[0];
-                if (Dot(delta, delta) > Dot(axis, axis))
-                    axis = delta;
-            }
-
-            // DOP 팽창이 평탄한 입력을 숨기지 않도록 원래 점 집합의 차원을 검사한다.
-            Vec3d normal{};
-            for (const auto& point : points)
-            {
-                const Vec3d cross = Cross(axis, point - points[0]);
-                if (Dot(cross, cross) > Dot(normal, normal))
-                    normal = cross;
-            }
-            double height = 0;
-            for (const auto& point : points)
-                height = std::max(height, std::abs(Dot(normal, point - points[0])));
-            const bool flat = height <= std::sqrt(Dot(normal, normal)) * 1.0e-12;
-            const bool generated = GenerateKDop18(points, out);
-            if (count >= 4 && !flat && generated && TotalVolume(out) > 0)
-                return true;
-
-            // 퇴화 입력은 각 축 두께가 최소 1mm인 bounds box로 대체한다.
-            const Vec3d center = (lo + hi) * 0.5;
-            const Vec3d half = { std::max((hi.x - lo.x) * 0.5, 0.0005),
-                std::max((hi.y - lo.y) * 0.5, 0.0005), std::max((hi.z - lo.z) * 0.5, 0.0005) };
-            out.ConvexElems.clear();
-            out.ConvexElems.resize(1);
-            auto& box = out.ConvexElems[0];
-            for (uint32_t i = 0; i < 8; ++i)
-                box.VertexData.push_back(center + Vec3d{ (i & 1) ? half.x : -half.x,
-                    (i & 2) ? half.y : -half.y, (i & 4) ? half.z : -half.z });
-
-            // 얇은 상자도 병합 오차 없이 닫힌 바깥 감김 삼각형과 경계를 보존한다.
-            box.IndexData = { 0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6,
-                0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7,
-                0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5 };
-            box.UpdateBoundsOnly();
-            if (box.GetVolume() > 0)
-                return true;
-            throw std::runtime_error("Detached bounds box has no volume");
+            // 읽은 위치로 kdop 충돌을 만든다.
+            BuildCollisionFromPoints(points, out);
+            return true;
         }
         catch (const std::exception& error)
         {

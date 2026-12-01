@@ -81,6 +81,8 @@ namespace Viewer
         int DiagEmptySide = -1;
         // 진단용으로 프레임당 새 body 상한을 낮출 수 있게 예산을 노출한다.
         CutBudget& GetBudget() { return m_Budget; }
+        // 컴포넌트 로컬 위치 집합에서 kdop 충돌(퇴화 시 bounds box)을 만들며 실패하면 예외를 던진다.
+        static void BuildCollisionFromPoints(const std::vector<MiniCollision::Vec3d>& points, MiniCollision::AggregateGeom& out);
 
     private:
         friend class EditDeleteChecks;

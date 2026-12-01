@@ -345,6 +345,7 @@ namespace Viewer
         };
         std::unique_ptr<OwnershipInput> m_Ownership; // 유효 옵션에서만 할당하며 다음 요청/Reset까지 보존한다.
         std::vector<ComponentOwnership::BodyKind> m_BodyKinds; // 독립 body가 있는 요청에서만 기존 분기를 대체한다.
+        uint32_t m_IndepNoCollisionPending = 0; // 게시 전 시도에서 충돌 없이 준비한 독립 body 수이며 게시 성공 때 m_Retry로 옮긴다.
         // A/B 상태 뒤에 요청 pose 고정 독립 body의 배열 슬롯을 준비한다.
         void PrepareIndependentState(size_t breakCount, size_t independentCount);
         // 독립 계획의 종류 구성을 우선하고 기존 요청의 분기는 그대로 유지한다.
@@ -431,6 +432,7 @@ namespace Viewer
             bool ReasonStored = false; // 이번 요청의 최종 거절 사유를 이미 HUD에 저장했는지 나타낸다.
             uint64_t Index = 0, Cut = 0; // quiet가 아닐 때만 갱신하는 요청·물리 cut 번호다.
             uint32_t Uncapped = 0, SkinStale = 0;
+            uint32_t IndepNoCollision = 0; // 충돌 없이 게시한 독립 body 수이며 0이 아닐 때만 MASTAT에 남긴다.
             bool UncappedKnown = false, SkinChecked = false;
             char Model[128] = {}; // 로그용 이름 복사 때문에 재시도에 새 할당을 추가하지 않는다.
             const char* Outcome = "PublishFailed"; // 실제 게시 지점에서만 성공으로 바꾼다.
