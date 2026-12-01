@@ -333,6 +333,47 @@ static void CheckLegacyMAComparison()
         "single crossing legacy and MASEL forced selection agree on P and side");
 }
 
+// 요청 계획은 owner와 집합 차이로 제한하고 MASEL 순서·반공간·Frozen을 검증한다.
+static void CheckNestedBodyPlan()
+{
+    // 척추와 양팔 교차의 자식 반공간은 body 번호와 독립이다.
+    const std::vector<uint32_t> parents = {UINT32_MAX, 0, 1, 1, 2, 3};
+    const std::vector<uint32_t> joints = {0, 1, 2, 3, 4, 5, 4};
+    const std::vector<Viewer::CrossingJoint> cuts = {
+        {1, 2, Vector3(1, 2, 3), 0}, {2, 4, Vector3(4, 5, 6), 1},
+        {3, 5, Vector3(7, 8, 9), 1}};
+    const auto plan = Viewer::BuildNestedBodyPlan(true, parents, joints, {1}, cuts);
+    Check(plan.NestedBodies && plan.Roots == std::vector<uint32_t>({1, 2, 3}), "nested plan MASEL order");
+    Check(plan.ChildSides == std::vector<uint32_t>({1, 0, 1, 1}), "half-space sides are not body ids");
+    Check(plan.Groups.AttachNodes == std::vector<uint32_t>({0, 1, 2, 3}), "nested plan A plus each P");
+    const auto expected = Viewer::BuildCutBodyGroups(parents, joints, {1, 2, 3}, true);
+    Check(plan.Groups.NodeGroups == expected.NodeGroups && plan.Groups.FrozenPalettes == expected.FrozenPalettes,
+        "request plan Frozen matches nearest P groups including duplicate palette slots");
+    Check(plan.Groups.FrozenPalettes[1] == std::vector<uint8_t>({1, 0, 1, 1, 1, 1, 1}),
+        "spine request freezes both arms");
+
+    // owner off·단일·형제·같은 집합 순서 변경은 새 계획을 만들지 않는다.
+    const auto off = Viewer::BuildNestedBodyPlan(false, parents, joints, {1}, cuts);
+    Check(!off.NestedBodies && off.Roots.empty() && off.Groups.NodeGroups.empty(), "owner off no new state");
+    Check(!Viewer::BuildNestedBodyPlan(true, parents, joints, {1}, {cuts[0]}).NestedBodies, "single unchanged");
+    Check(!Viewer::BuildNestedBodyPlan(true, parents, joints, {2, 3}, {cuts[1], cuts[2]}).NestedBodies,
+        "siblings unchanged");
+    Check(!Viewer::BuildNestedBodyPlan(true, parents, joints, {3, 1, 2}, cuts).NestedBodies, "same set unchanged");
+
+    // 중첩 입력 순서를 바꾸면 body 순서만 바뀌며 원본 교차 snapshot은 보존된다.
+    const auto reordered = Viewer::BuildNestedBodyPlan(true, parents, joints, {1}, {cuts[2], cuts[0], cuts[1]});
+    Check(reordered.Roots == std::vector<uint32_t>({3, 1, 2})
+        && reordered.ChildSides == std::vector<uint32_t>({0, 1, 0, 1}), "nested request follows input order");
+    Check(reordered.Groups.FrozenPalettes[1] == plan.Groups.FrozenPalettes[3], "Frozen follows reordered P");
+    Check(float(cuts[0].Intersection.GetX()) == 1 && cuts[0].ChildNodeId == 2, "request pose input preserved");
+
+    // 중복·순환·범위 오류는 미완성 계획을 노출하지 않는다.
+    Check(!Viewer::BuildNestedBodyPlan(true, parents, joints, {}, {cuts[0], cuts[0]}).NestedBodies, "duplicate rejected");
+    Check(!Viewer::BuildNestedBodyPlan(true, {1, 0}, {}, {}, {{1, 0, Vector3(kZero), 0}}).NestedBodies,
+        "plan cycle rejected");
+    Check(!Viewer::BuildNestedBodyPlan(true, parents, {9}, {1}, cuts).NestedBodies, "plan palette range rejected");
+}
+
 // 중첩 깊이와 입력 순서에 관계없이 가장 가까운 P 및 독립 팔레트를 검증한다.
 static void CheckNestedCutBodyGroups()
 {
@@ -594,6 +635,7 @@ int main()
     CheckMASelection();
     CheckLegacyMAComparison();
     CheckCutBodyGroups();
+    CheckNestedBodyPlan();
 
     // 중복 팔레트·동점·서로 다른 mesh 시작 위치를 GPU 정수 규칙으로 검사한다.
     {

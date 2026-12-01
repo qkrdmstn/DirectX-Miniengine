@@ -368,6 +368,19 @@ namespace Viewer
         void ApplyDetachRecord(GameObject& owner, const MeshComponent& source, const MeshComponent* newA,
             const DetachRecord& record, uint64_t request, const std::vector<ComponentId>* targets = nullptr);
         std::vector<PatchSkinSnapshot> m_SkinSnapshots;
+        struct NestedRequestPlan
+        {
+            NestedBodyPlan Bodies;
+            std::vector<NodeAttachment> Attachments;
+            std::vector<ComponentId> PieceIds;
+            std::vector<PatchSkinSnapshot> SkinSnapshots;
+            std::vector<float> SkinPaletteErrors;
+            std::vector<RemainLengthTable> RemainLengthTables; // A만 채운다.
+        };
+        std::unique_ptr<NestedRequestPlan> m_NestedPlan; // CA-4e4 전에는 기존 파이프라인에서 소비하지 않는다.
+        bool m_NestedPlanPending = false; // 집합 차이를 발견한 뒤 계획 성공 또는 실패 진단까지 유지한다.
+        // 별도 계획을 비우고 아직 준비하지 못한 중첩 입력의 실패를 한 번만 진단한다.
+        void ClearNestedPlan(const char* reason = nullptr);
         std::vector<CollisionDebugDraw::WorldLine> m_TopologyViz; // -topology-island-viz가 만든 색 선분 snapshot이다.
         std::vector<RemainLengthTable> m_RemainLengthTables; // body별 남은 길이 비율 표(LW-1). 일반 절단 A는 항상 저장하며 B·D5 bone-cut·influence·offset-copy 경로에서만 비어 있다.
         std::vector<uint32_t> m_PatchBoundaryFlags; // A 조각 패치 꼭짓점(추출 정점 번호)별 경계 플래그(LW-2a). 일반 절단 A는 항상 저장하며 B·D5 bone-cut·influence·offset-copy 경로에서만 비어 있다.
@@ -411,7 +424,7 @@ namespace Viewer
         };
         MultiRetryState m_Retry;
         std::string m_LastRejectionReason;
-        // 재시도 예약 중에는 보존하고 최종 거절만 값으로 복사한다.
+        // 모든 거절의 중첩 계획을 비우고 재시도 예약 중에는 HUD 사유를 보존한다.
         void StoreRejectionReason(const char* failure);
         // 실패 종류와 예약 여부 및 각 시도 시간을 기존 파일 로그에 남긴다.
         void LogMultiRetry(const char* failure);

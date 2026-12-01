@@ -2334,7 +2334,8 @@ namespace Viewer
     {
         MeshCutting::CutPlaneData Plane;
         std::vector<uint32_t> Roots, Children, ChildSides;
-        std::vector<std::pair<uint32_t, uint32_t>> Nested; // MASEL 중첩 후보(P, 자식)이며 quiet에서는 비운다.
+        std::vector<CrossingJoint> NestedSnapshots; // owner의 별도 요청 계획에만 쓰는 요청 pose다.
+        std::vector<std::pair<uint32_t, uint32_t>> Nested; // MASEL 중첩 후보(P, 자식)이며 유효 owner는 quiet에서도 보존한다.
     };
 
     // 형제 분기의 합집합과 자손이 있는 단일 본의 기존 마스크 경로를 GPU 출처 목록으로 대조한다.
@@ -2547,10 +2548,13 @@ namespace Viewer
         // 유효 owner 입력은 quiet에서도 수집하고 owner off의 기존 선택 조건은 유지한다.
         if (g_MAComponentOwnership || !CutPerf::Quiet())
         {
-            const auto nested = SelectCrossingJoints(parents, positions, palettes,
+            auto nested = SelectCrossingJoints(parents, positions, palettes,
                 result.Plane, model.m_InfluencingJoints, isDetached, nullptr, excludedParents, true);
             for (const auto& crossing : nested)
                 result.Nested.push_back({ crossing.NodeId, crossing.ChildNodeId });
+            // dedup은 nested의 부분집합이므로 개수가 다를 때만 별도 pose 계획으로 넘긴다.
+            if (g_MAComponentOwnership && nested.size() != result.Roots.size())
+                result.NestedSnapshots = std::move(nested);
         }
         // quiet에서는 진단 목록 문자열과 MASEL 출력을 생략한다.
         if (!CutPerf::Quiet())
@@ -2697,6 +2701,7 @@ namespace Viewer
 
         // 다음 제출은 이전 요청의 소유권 입력을 이어받지 않는다.
         m_Ownership.reset();
+        ClearNestedPlan();
 
         // 후속 재시도만 문맥과 시간을 이어받고 새 요청은 이전 예약을 버린다.
         if (!m_Retry.Restarting)
@@ -3043,6 +3048,8 @@ namespace Viewer
 
         // MA 선택은 legacy selected의 유효성과 무관하게 먼저 수행한다.
         UnionCutRequest unionCut;
+        std::vector<uint32_t> nestedDedupRoots;
+        std::vector<CrossingJoint> nestedSnapshots;
         if (m_MASelectionUsed)
         {
             const Matrix4 sourceWorld(mesh->GetWorldTransform(target->GetTransform()));
@@ -3101,6 +3108,14 @@ namespace Viewer
 
             // MAANCH 진단이 쓸 MASEL 중첩 후보를 요청마다 보존한다.
             m_NestedCuts = unionCut.Nested;
+
+            // 단일 제출이 unionCut을 비워도 별도 계획의 선택·요청 pose 입력은 보존한다.
+            m_NestedPlanPending = g_MAComponentOwnership && !unionCut.NestedSnapshots.empty();
+            if (m_NestedPlanPending)
+            {
+                nestedDedupRoots = unionCut.Roots;
+                nestedSnapshots = std::move(unionCut.NestedSnapshots);
+            }
 
             // Rig D5 뼈 절단은 P가 0~1개일 때 선택된 Rig 결과를 그대로 쓰도록 기존 경로에 넘긴다.
             const bool boneYield = !constrained && rigQuery && rig.Reason == RigSelectionReason::D5 && !m_MultiPrepare;
@@ -3192,7 +3207,11 @@ namespace Viewer
         {
             const auto* nodes = mesh->GetPreparedNodes();
             if (!nodes)
+            {
+                // 포즈 준비 실패도 별도 계획의 미완성 입력을 폐기한다.
+                ClearNestedPlan("missing-nodes");
                 return;
+            }
             size_t section = 0;
             while (!mesh->GetGeometry()->GetMesh(section).numJoints) ++section;
             const auto nodeWorld = Matrix4(mesh->GetWorldTransform(target->GetTransform()))
@@ -3281,7 +3300,11 @@ namespace Viewer
             const auto& instance = *target->GetModelInstance();
             const auto* nodes = mesh->GetPreparedNodes();
             if (!nodes)
+            {
+                // 단일·다중 부착 준비가 중단되면 중첩 입력도 함께 폐기한다.
+                ClearNestedPlan("missing-nodes");
                 return;
+            }
             const auto& parents = instance.GetPoseParents();
             size_t section = 0;
             while (!mesh->GetGeometry()->GetMesh(section).numJoints) ++section;
@@ -3297,6 +3320,8 @@ namespace Viewer
             }
             if (sideNode == UINT32_MAX || parents[m_MultiPrepare ? cutRoots.front() : selected.NodeId] == UINT32_MAX)
             {
+                // 부착할 조상이 없는 요청은 별도 계획을 남기지 않는다.
+                ClearNestedPlan("no-influencing-ancestor");
                 PatchLog("SP7e rejected: no influencing ancestor\n");
                 return;
             }
@@ -3324,7 +3349,11 @@ namespace Viewer
             m_MaskRevision = mesh->GetTriangleMask() ? mesh->GetTriangleMask()->Revision : 0;
             const auto groups = BuildCutBodyGroups(parents, {}, cutRoots);
             if (groups.AttachNodes.empty())
+            {
+                // 기존 그룹 검증 실패도 중첩 계획 실패로 한 번 알린다.
+                ClearNestedPlan("invalid-attachment-groups");
                 return;
+            }
             m_Attachments.resize(groups.AttachNodes.size());
             m_PieceIds.assign(groups.AttachNodes.size(), 0);
             for (size_t body = 0; body < groups.AttachNodes.size(); ++body)
@@ -3344,7 +3373,11 @@ namespace Viewer
             const auto* nodes = mesh->GetPreparedNodes();
             const auto* joints = mesh->GetPreparedJoints();
             if (!nodes || !joints)
+            {
+                // 팔레트 snapshot을 만들 수 없으면 중첩 입력도 폐기한다.
+                ClearNestedPlan("missing-skin-pose");
                 return;
+            }
             const auto& parents = instance.GetPoseParents();
             const Matrix4 sourceInverse(Invert(mesh->GetDeformBinding().SourceFrame.ToAffine()));
             for (size_t s = 0; s < mesh->GetGeometry()->GetSections().size(); ++s)
@@ -3352,7 +3385,11 @@ namespace Viewer
             const std::vector<uint32_t> jointNodes(model.m_JointIndices.get(), model.m_JointIndices.get() + model.m_NumJoints);
             const auto groups = BuildCutBodyGroups(parents, jointNodes, cutRoots);
             if (groups.AttachNodes.empty())
+            {
+                // 팔레트 그룹 검증 실패가 별도 계획을 조용히 건너뛰지 않게 한다.
+                ClearNestedPlan("invalid-skin-groups");
                 return;
+            }
 
             // A 패치와 같은 요청 시점의 물리·애니메이션 입력을 성공 게시까지 보관한다.
             if (!boneCut)
@@ -3535,6 +3572,125 @@ namespace Viewer
             }
         }
 
+        // 중첩 요청 상태는 요청 pose에서 따로 준비하고 기존 dedup 소비 경로는 유지한다.
+        if (m_NestedPlanPending)
+        {
+            try
+            {
+                // 집합 차이가 있는데 계획을 만들 수 없는 경로도 실패 사유를 남긴다.
+                if (!m_MASelectionUsed || boneCut || m_OffsetCopy)
+                    throw std::runtime_error("unsupported-path");
+                if (m_SkinSnapshots.empty() || !mesh->GetPreparedNodes())
+                    throw std::runtime_error("missing-skin-pose");
+
+                // 순수 계획의 body 번호와 반공간을 분리하고 MASEL 순서를 보존한다.
+                const auto& instance = *target->GetModelInstance();
+                const auto& model = *instance.GetModel();
+                const auto& parents = instance.GetPoseParents();
+                const auto* nodes = mesh->GetPreparedNodes();
+                const std::vector<uint32_t> jointNodes(model.m_JointIndices.get(), model.m_JointIndices.get() + model.m_NumJoints);
+                auto bodies = BuildNestedBodyPlan(true, parents, jointNodes, nestedDedupRoots, nestedSnapshots);
+                if (!bodies.NestedBodies)
+                    throw std::runtime_error("invalid-body-plan");
+                if (bodies.NestedBodies)
+                {
+                    // 기존 snapshot의 공통 pose를 복사하고 몸체별 부착·Frozen·추종만 다시 만든다.
+                    auto plan = std::make_unique<NestedRequestPlan>();
+                    plan->Bodies = std::move(bodies);
+                    const auto& groups = plan->Bodies.Groups;
+                    const size_t count = groups.AttachNodes.size();
+                    plan->Attachments.resize(count);
+                    plan->PieceIds.assign(count, InvalidComponentId);
+                    plan->SkinSnapshots.resize(count);
+                    plan->SkinPaletteErrors.assign(count, 0);
+                    plan->RemainLengthTables.resize(count);
+                    size_t firstSkin = 0;
+                    while (!mesh->GetGeometry()->GetMesh(firstSkin).numJoints) ++firstSkin;
+                    const Matrix4 sourceWorld(mesh->GetWorldTransform(target->GetTransform()));
+                    const Matrix4 frame = sourceWorld * m_SkinSectionNodes[firstSkin];
+                    for (uint32_t body = 0; body < count; ++body)
+                    {
+                        // 각 몸체는 자기 그룹만 live로 두고 같은 요청 시점의 노드 행렬을 쓴다.
+                        const uint32_t node = groups.AttachNodes[body];
+                        plan->Attachments[body] = { node, m_SourceMesh, frame * nodes[node], sourceWorld };
+                        auto& snapshot = plan->SkinSnapshots[body];
+                        const auto& common = m_SkinSnapshots[0];
+                        snapshot.MeshNode = common.MeshNode;
+                        snapshot.SourceRevision = common.SourceRevision;
+                        snapshot.SourceFrame = common.SourceFrame;
+                        snapshot.SourceFrozen = common.SourceFrozen;
+                        snapshot.MeshNodeAtCut = common.MeshNodeAtCut;
+                        snapshot.JointsAtCut = common.JointsAtCut;
+                        snapshot.SkinningAllowed = common.SkinningAllowed;
+                        snapshot.AttachNode = node;
+                        snapshot.AttachAtCut = nodes[node];
+                        snapshot.Frozen = groups.FrozenPalettes[body];
+
+                        // 새 snapshot은 추종 배열이 비어 있으며 A에만 추종 데이터를 만든다.
+                        if (body == 0)
+                            FillAnimFollow(snapshot, *mesh, parents, groups, body, false);
+                    }
+
+                    // 중첩 교점과 같은 pose의 월드 위치로 A 길이표만 채운다.
+                    std::vector<Vector3> positions(parents.size());
+                    for (uint32_t node = 0; node < parents.size(); ++node)
+                        positions[node] = Vector3(frame * nodes[node] * Vector4(0, 0, 0, 1));
+                    std::vector<RemainLengthCut> cuts;
+                    for (const auto& crossing : nestedSnapshots)
+                        cuts.push_back({ crossing.NodeId, crossing.ChildNodeId,
+                            Vector3(sourceWorld * Vector4(crossing.Intersection, 1)) });
+                    auto& table = plan->RemainLengthTables[0];
+                    table = BuildRemainLengthTable(cuts, positions, jointNodes, groups.NodeGroups);
+                    for (size_t k = 0; k < jointNodes.size(); ++k)
+                    {
+                        // 합이 0인 weight의 폴백도 기존과 같은 section 팔레트 안에서 찾는다.
+                        if (table.CutRoot[k] < 0) continue;
+                        for (size_t s = 0; s < mesh->GetGeometry()->GetSections().size(); ++s)
+                        {
+                            const auto& section = mesh->GetGeometry()->GetMesh(s);
+                            const size_t end = size_t(section.startJoint) + section.numJoints;
+                            if (k < section.startJoint || k >= end) continue;
+                            for (size_t j = section.startJoint; j < end && j < jointNodes.size(); ++j)
+                                if (jointNodes[j] == cuts[table.CutRoot[k]].NodeId)
+                                {
+                                    table.Fallback[k] = int(j);
+                                    break;
+                                }
+                            break;
+                        }
+                    }
+
+                    // 별도 계획을 보관한 뒤 loop 진단 옵션에서만 몸체별 요약을 출력한다.
+                    m_NestedPlan = std::move(plan);
+                    m_NestedPlanPending = false;
+                    if (g_MALoopDiagnostics)
+                    {
+                        std::ostringstream roots, sides, frozen;
+                        for (size_t i = 0; i < m_NestedPlan->Bodies.Roots.size(); ++i)
+                            roots << (i ? ",P" : "P") << m_NestedPlan->Bodies.Roots[i];
+                        for (size_t body = 0; body < count; ++body)
+                        {
+                            sides << (body ? "," : "") << m_NestedPlan->Bodies.ChildSides[body];
+                            const auto& mask = m_NestedPlan->SkinSnapshots[body].Frozen;
+                            frozen << (body ? "," : "") << body << ":" << std::count(mask.begin(), mask.end(), uint8_t(1));
+                        }
+                        PatchLog("MANEST plan bodies=%zu roots=[%s] childSides=[%s] frozen=[%s]\n",
+                            count, roots.str().c_str(), sides.str().c_str(), frozen.str().c_str());
+                    }
+                }
+            }
+            catch (const std::exception& error)
+            {
+                // 입력 누락·계층 검증·할당 실패를 기존 제출 결과와 분리해 진단한다.
+                ClearNestedPlan(error.what());
+            }
+            catch (...)
+            {
+                // 미소비 계획의 실패가 기존 요청의 성공·거절 결과를 바꾸지 않게 한다.
+                ClearNestedPlan("exception");
+            }
+        }
+
         // 현재 GPU 입력과 일치하는 유효 선택만 segment 또는 말단으로 기록한다.
         if (!influence) PatchLog("Skeletal patch target=%s NodeId=%u kind=%s child=%u intersection=(%.6f, %.6f, %.6f)\n",
             target->GetName().c_str(), selected.NodeId, selected.Kind == SegmentJointKind::Segment ? "segment" : "leaf",
@@ -3624,6 +3780,10 @@ namespace Viewer
                 m_Job.m_CompAnalyzed ? &m_Job.m_CompResult : nullptr);
         }
         m_BonePending = boneCut && submitted;
+
+        // 제출 실패는 진단 예외 여부와 관계없이 별도 계획을 폐기한다.
+        if (!submitted)
+            ClearNestedPlan("submit-rejected");
         if (!submitted && diagnostic)
             throw std::runtime_error("Skeletal patch diagnostic submit rejected");
     }
@@ -4753,6 +4913,7 @@ namespace Viewer
     {
         // 명시적 초기화는 소유권 입력과 아직 시작하지 않은 재시도도 취소한다.
         m_Ownership.reset();
+        ClearNestedPlan();
         m_Retry = {};
 
         // 추출 완료를 기다려 임시 자원을 해제하고 미게시 배치 snapshot도 버린다.
@@ -5123,6 +5284,10 @@ namespace Viewer
         // Missing 정리가 끝난 다음 프레임에 고정 대상과 revision을 확인하고 다시 추출한다.
         if (m_Retry.Scheduled)
         {
+            // 첫 시도의 별도 계획은 재시도 대상·revision 검증 전에 폐기한다.
+            ClearNestedPlan();
+
+            // 재시도 시간과 예약 상태를 두 번째 시도에 맞춘다.
             m_Retry.Scheduled = false;
             m_Retry.Attempt = 1;
             m_Retry.RetryStartedMs = TopologyNowMs();
@@ -7275,6 +7440,7 @@ namespace Viewer
     void SkeletalPatchCopy::FinishRejectedRequest(const char* failure, bool keepReason)
     {
         // 원본 mask와 게시 이력은 유지하고 요청 전용 snapshot과 입력만 비운다.
+        ClearNestedPlan(failure);
         m_Removal.clear();
         m_SkinSnapshots.clear();
         m_RemainLengthTables.clear();
@@ -7362,9 +7528,25 @@ namespace Viewer
         });
     }
 
-    // 로그의 quiet 설정과 독립적으로 최종 실패 종류와 재시도 여부를 값으로 보관한다.
+    // 별도 계획을 비우고 준비 전 거절·계획 실패의 사유를 한 번만 진단한다.
+    void SkeletalPatchCopy::ClearNestedPlan(const char* reason)
+    {
+        // 진단 전에 상태를 비워 로그 실패나 반복 거절에도 계획이 남지 않게 한다.
+        const bool unavailable = m_NestedPlanPending && reason;
+        m_NestedPlan.reset();
+        m_NestedPlanPending = false;
+
+        // 유효 owner의 집합 차이에 대한 미완성 계획만 loop 진단에 남긴다.
+        if (unavailable && g_MALoopDiagnostics)
+            PatchLog("MANEST plan unavailable reason=%s\n", reason);
+    }
+
+    // 모든 거절의 중첩 계획을 비우고 최종 실패 종류와 재시도 여부를 값으로 보관한다.
     void SkeletalPatchCopy::StoreRejectionReason(const char* failure)
     {
+        // Update의 조기 거절과 중간 Missing도 HUD 보존 여부와 무관하게 계획을 폐기한다.
+        ClearNestedPlan(failure);
+
         // 다음 Update에서 재시도할 중간 거절은 HUD 상태를 바꾸지 않는다.
         if (m_Retry.Scheduled) return;
 

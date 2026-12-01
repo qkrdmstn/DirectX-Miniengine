@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4d1 완료(ad41181c), CA-4d2 완료(f2af5cdb), CA-4e1 완료(CPU Debug/Release 294/294 PASS), 다음 CA-4e2
+﻿상태: 진행 중 — CA-4d1·CA-4d2·CA-4e1·CA-4e2 완료
 
 # CA-4d/4e 중첩 P 분리 결정
 
@@ -26,7 +26,7 @@
 | CA-4d1 | 완료: `BuildBoundaryBreakPlan` + `BoundaryBreakTests` | 조상·자손, 형제, 이미 끊긴 경계, 외부 pin, 중복 Remove, Remove∩Enable=∅, body 1회 배정 |
 | CA-4d2 | 구현·리뷰 보완(미커밋): nested 연결·world 배치 경계 검증 | `SkeletalBreakTests` 조상·자손·외부 pin 우회 거절, 기존 단일·형제 결과 동일; 런타임 회귀 8/8 미실행 |
 | CA-4e1 | `BuildCutBodyGroups` nearest-P 배정 | `SkeletalPatchTests` nested 기대 갱신, 깊이 3·입력 순서·중복·순환 |
-| CA-4e2 | owner on일 때 `RequestBody`가 nested 집합으로 상태 생성, body 계획·`ChildSide` | 단일·형제 결과 동일, snapshot·Frozen 일치 |
+| CA-4e2 | 구현(미커밋): owner on·집합 차이가 있을 때 `RequestBody`의 별도 nested 계획·`ChildSide`·요청 pose 상태 생성, 기존 dedup 소비 유지 | CPU Debug/Release 각각 309/309 PASS; GPU·런타임 미실행 |
 | CA-4e3 | P별 detach record와 순서 무관 적용 | 적용 순서·반복·재절단·다른 owner 불변·SKINSTALE |
 | CA-4e4 | 통합: 소유권 body 확장 → nested break 요청 → `ConsumeMultiBreak` 게시 | 아래 완료 조건 |
 
@@ -53,3 +53,12 @@
 - 리뷰 보완: 제거하지 않는 pin 목록·단일 API 배치 목록·다른 world의 충돌/미존재 handle 거절을 추가했다. `CaptureBreakSnapshot`은 중첩 fixture의 5 body 운동 방식·sensor·선/각속도·위치·회전과 4 joint enable을 모두 비교한다.
 - 2026-12-01 CPU Debug/Release: SkeletalBreakTests 각각 1085/1085 PASS(리뷰 보완 후 재실행), BoundaryBreakTests 각각 71 PASS. 산출물은 `%TEMP%/CA4d2-review-fix/{Debug,Release}`에만 둔다. 테스트 헤더에 Physics.props의 JPH_DEBUG_RENDERER 정의를 반영했다.
 - MSBuild·런타임 회귀 8종은 이번 작업에서 실행하지 않았다. `SkeletalPatchCopy` 호출자는 변경하지 않았으며 nested 요청 발행은 CA-4e4 범위다.
+
+## CA-4e2 구현 근거
+
+- `BuildNestedBodyPlan`은 유효 owner와 집합 차이를 검사하고 MASEL 순서의 A=0 + P별 body, body별 반공간, `BuildCutBodyGroups(..., true)` 결과를 만든다. 같은 집합·단일·형제·owner off는 빈 별도 계획이다.
+- `SelectMultiCut`은 집합 차이가 있을 때만 기존 nested 교차 snapshot을 이동해 보존한다. `RequestBody`는 요청 pose에서 `m_NestedPlan`의 attachment·piece ID·skin snapshot·Frozen·AnimFollow·palette error 배열을 body 수에 맞춘다. 길이표와 section 폴백은 A만 채운다.
+- `NestedBodies`는 별도 계획의 몸체 수가 nested 기준임을 표시한다. `-ma-loop-diag`에서 `MANEST plan bodies=... roots=[P..] childSides=[..] frozen=[body:count..]`를 남긴다. 다음 요청·Reset·최종 거절에서 별도 계획을 지운다.
+- 기존 dedup 상태, `ComponentOwnership`의 NestedToDedup, break 요청, `PrepareMultiBodies`·`PrepareMultiPublication`·게시 경로는 변경하지 않았다. 별도 계획은 CA-4e4 전까지 소비하지 않으며 준비 실패는 기존 요청의 결과를 바꾸지 않는다.
+- `SkeletalPatchTests` CPU Debug/Release 각각 309/309 PASS. 헤더의 cl 명령으로 실행했으며 산출물은 `%TEMP%/CA4e2/{Debug,Release}`에만 둔다. owner off·집합 동일·중첩 순서·반공간·Frozen·중복·순환·범위를 검사한다. 실제 skin snapshot·AnimFollow·MANEST 로그의 GPU 실행 검증은 미실행이다.
+- 한계: A 이외 길이표는 비어 있다. 척추 body의 팔 경계 보정, nested break·소유권 확장·게시는 후속 단계다. MSBuild 및 런타임 회귀는 실행하지 않았다.

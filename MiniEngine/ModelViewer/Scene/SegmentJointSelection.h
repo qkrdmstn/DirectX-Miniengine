@@ -10,6 +10,7 @@
 #include <tuple>
 #include <functional>
 #include <set>
+#include <algorithm>
 
 namespace Viewer
 {
@@ -294,6 +295,47 @@ namespace Viewer
         Math::Vector3 Intersection{ Math::kZero };
         uint32_t ChildSide = 0; // 부모에서 자식으로 향하는 B_i 반공간이다.
     };
+
+    struct NestedBodyPlan
+    {
+        bool NestedBodies = false;
+        std::vector<uint32_t> Roots;
+        std::vector<uint32_t> ChildSides; // body별 반공간이며 body 번호가 아니다. A는 첫 P의 반대쪽이다.
+        CutBodyGroups Groups;
+    };
+
+    // owner가 유효하고 집합이 다를 때만 MASEL 순서의 A 및 중첩 P 몸체 계획을 만든다.
+    inline NestedBodyPlan BuildNestedBodyPlan(bool owner, const std::vector<uint32_t>& parents,
+        const std::vector<uint32_t>& joints, const std::vector<uint32_t>& dedup,
+        const std::vector<CrossingJoint>& nested)
+    {
+        // owner off 및 같은 집합에는 그룹 계산과 메모리 할당을 추가하지 않는다.
+        if (!owner || nested.empty())
+            return {};
+        bool same = dedup.size() == nested.size();
+        for (const auto& cut : nested)
+            same = same && std::find(dedup.begin(), dedup.end(), cut.NodeId) != dedup.end();
+        if (same)
+            return {};
+
+        // MASEL 입력 순서와 교차 snapshot의 자식 반공간을 그대로 보존한다.
+        NestedBodyPlan plan;
+        plan.ChildSides.push_back(1 - nested.front().ChildSide);
+        for (const auto& cut : nested)
+        {
+            if (cut.ChildSide > 1 || cut.ChildNodeId >= parents.size())
+                return {};
+            plan.Roots.push_back(cut.NodeId);
+            plan.ChildSides.push_back(cut.ChildSide);
+        }
+
+        // 가장 가까운 선택 P로 그룹을 나누고 잘못된 계층·부착 노드는 거절한다.
+        plan.Groups = BuildCutBodyGroups(parents, joints, plan.Roots, true);
+        if (plan.Groups.AttachNodes.empty() || plan.Groups.AttachNodes[0] == UINT32_MAX)
+            return {};
+        plan.NestedBodies = true;
+        return plan;
+    }
 
     enum class DetachedEdgeReason { None, Broken, Detached };
     using DetachedEdgeFn = std::function<DetachedEdgeReason(uint32_t, uint32_t)>;
