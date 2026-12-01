@@ -1,0 +1,42 @@
+﻿상태: 진행 중 — CA-4c 완료(d14a5b18), CA-4d1 Codex 구현 중(2026-12-01 13:5x 시작, 미커밋)
+
+# CA(어떤 방향 절단 게시) 인계 — 2026-12-01 14:20
+
+## 현재 위치
+
+- 저장소 `C:\Users\Pes\Desktop\DirectX-Miniengine`, 브랜치 `cut-any-direction`, HEAD `d14a5b18`(CA-4c3d). push 안 함.
+- 루트의 미추적 `발표자료/`는 커밋하지 않는다.
+- 결정 문서: [CutAnyDirection.md](../GPU/CutAnyDirection.md)(전체 D1~D7), [CutAnyDirectionOwnership.md](../GPU/CutAnyDirectionOwnership.md)(CA-4c), [CutAnyDirectionNested.md](../GPU/CutAnyDirectionNested.md)(CA-4d/4e, 다음 작업의 기준).
+
+## 최근 커밋
+
+| 커밋 | 단계 | 요약 |
+| --- | --- | --- |
+| d14a5b18 | CA-4c3d | owner 경로 Missing 주입 snapshot을 `PrepareOwnership` 앞으로; `Run-CutAnywhere.ps1` CesiumMan 주입2 기대값은 owner·extract 마지막 값이 모두 1일 때 게시(`Get-LastOptionValue`) |
+| f63e49b5 | CA-4c4 | CA-4c 통합 결과 기록 |
+| 2f793d00 | CA-4c3c | Missing 주입을 소유권 경로에도 적용 |
+
+CA-4c3d 검증(%TEMP%\CA4c3d-Verify-20261201-133717): 회귀 8/8 PASS. CutAnywhere owner on(`CA-a2`) PASS 14·REJECTED 4·FAIL 2·CRASH 0, CesiumMan 03 척추+양팔 게시, CesiumMan 10 주입 재시도 게시. owner off(`CA-b2`)는 CA-4c3c와 같음. FAIL 2(Xbot 09/10 주입)는 기존 `MI4h1 transformed selection mismatch`로 검증 불가 사례이며 이번 변경과 무관. Codex 리뷰 must 0, should 1(옵션 마지막 값) 반영.
+
+## 진행 중: CA-4d1
+
+- Codex job `task-mx47z1xg-o33nz2`(이 계정의 Codex 세션). 프롬프트 원문: `%TEMP%\ca4d1-prompt.txt`.
+- 내용: 중첩 P 경계 분할 물리 계획 순수 함수 + CPU 테스트. 엔진 연결은 CA-4d2. 300줄 이내, 새 파일 UTF-8 BOM.
+- 다른 계정에서는 이 job 결과를 볼 수 없다. 작업 트리에 미커밋 변경이 있으면 그것이 CA-4d1 결과다. `git status`로 확인하고, 새 Codex 실행으로 리뷰(기준: Nested.md CA-4d1 행과 물리 분리 계약)를 한 뒤 CPU 테스트·Release 빌드를 확인하고 로컬 커밋한다. 변경이 없거나 반쯤 되어 있으면 프롬프트 파일로 다시 시킨다.
+
+## 다음 단계
+
+CA-4d2(`PrepareBreak`·`BreaksConflict`·`BreakConstraints` 연결, nested 배치일 때만) → CA-4e1~4e4 → CA-4f(독립 성분) → CA-5~7. 단계마다 Codex 구현 → 별도 Codex 리뷰 → Release 검증 → 로컬 커밋, 사용자 대기 없이 자동 진행.
+
+## 검증 방법
+
+- 회귀 8종: `Regressions.ps1 -Exe <Release exe>`(검증 폴더에 사본). 
+- CutAnywhere: `Tools/CutPerf/Run-CutAnywhere.ps1 -OutDir <dir> -ExtraArgs "-ma-loop-diag 1 -cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1"`(owner on) / ExtraArgs 없이(owner off). `powershell -File`로 빈 문자열 인수를 넘기면 실패하므로 off는 인수를 생략한다.
+- variety: `Run-CutVariety.ps1 -Set All` (owner on 기준 PASS 33/REJ 10/CRASH 0).
+- 장시간 명령은 백그라운드로 돌린다. 빌드는 한 번에 하나, 산출물은 %TEMP%.
+
+## 열린 문제
+
+- Xbot 주입 사례 09/10은 MI4h1 mismatch로 검증 불가(기존).
+- CesiumMan 04 어깨·06 손은 owner on에서도 `P=0 pending` 거절. 연속 절단 07/08의 일부 요청도 같은 사유.
+- 결정 문서 CutAnyDirection.md는 150줄을 넘는다(CA-7에서 정리).
