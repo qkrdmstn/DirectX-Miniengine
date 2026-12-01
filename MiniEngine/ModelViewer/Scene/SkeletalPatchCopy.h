@@ -7,6 +7,7 @@
 #include "PatchSkinning.h"
 #include "CrossingSnapshot.h"
 #include "PostCutGraph.h"
+#include "AnchorClassify.h"
 #include "CollisionDebugDraw.h"
 #include "../../MeshCutting/Geometry/CutPlane.h"
 
@@ -46,8 +47,8 @@ namespace Viewer
         float SourceWorldWidth = 0;
         std::vector<uint32_t> Triangles;
         std::vector<std::array<uint32_t, 2>> IslandSources; // skin CPU section, section 로컬 삼각형
-        std::string GraphFailure; // 진단 입력 준비 실패 사유
-        std::vector<PostCutGraph::Triangle> GraphTriangles; // 진단 전용 제출 상태와 패치 부호
+        std::string GraphFailure; // 진단 또는 소유권 입력 준비 실패 사유
+        std::vector<PostCutGraph::Triangle> GraphTriangles; // 진단 또는 소유권 입력의 제출 상태와 패치 부호
         IslandLabels Islands; // snapshot 수집 뒤 재라벨하여 GPU 분류에 사용한다.
         struct CutCrossing
         {
@@ -56,7 +57,7 @@ namespace Viewer
             bool Valid = false;
         };
         std::vector<CutCrossing> Crossings; // 몸체 i+1의 제출 포즈 선분 snapshot이다.
-        std::vector<CutCrossing> NestedCrossings; // MAANCH 진단 전용 중첩 후보의 교점이며 옵션이 꺼지면 비어 있다.
+        std::vector<CutCrossing> NestedCrossings; // 진단 또는 소유권 입력용 중첩 후보 교점이며 둘 다 꺼지면 비어 있다.
         std::vector<BoundaryVertex> Boundary; // 진단에서만 채우는 C 시점 바깥 경계 정점
         std::vector<BoundarySkin> BoundarySkins;
         std::vector<uint32_t> PreviousState; // 제출 시점의 기존 제거 상태(경계 플래그용, LW 옵션이 켜진 때만 채운다)
@@ -105,7 +106,7 @@ namespace Viewer
         const char* m_CompReason = ""; // 추출을 쓰지 않은 사유이며 정적 문자열이다
         uint32_t m_CompBitCount = 0, m_CompAttempt = 0;
         uint64_t m_CompRequest = 0;
-        std::vector<std::pair<uint32_t, uint32_t>> m_NestedCuts; // MAANCH가 교점을 구할 MASEL 중첩 후보(P, 자식)이며 Submit 전에 채운다.
+        std::vector<std::pair<uint32_t, uint32_t>> m_NestedCuts; // owner 입력과 MAANCH 진단의 교점을 구할 MASEL 중첩 후보(P, 자식)이며 Submit 전에 채운다.
         StructuredBuffer m_CornerDistance, m_CornerCell, m_IslandParent;
         StructuredBuffer m_IslandRootMin, m_IslandPrefix, m_TriangleSideIsland;
         StructuredBuffer m_VoteWeights, m_IslandVote;
@@ -147,6 +148,7 @@ namespace Viewer
         IslandLabels m_IslandLabels; // 출력 버퍼 해제 뒤에도 다음 요청까지 결과를 보관한다.
         uint32_t m_Node = UINT32_MAX;
         std::vector<uint32_t> m_CutRoots, m_CutChildren;
+        bool m_OwnershipEnabled = false; // MA 요청의 유효 owner 옵션을 제출 전에 고정한다.
         bool m_UnionSubmit = false; // 합집합 제출이면 P_i를 제출 인자로 고정한다.
         bool m_Diagnostic = false;
         uint64_t m_Fence = 0;
@@ -190,6 +192,8 @@ namespace Viewer
     public:
         // MA 옵션으로 추가 loop snapshot과 파일 진단을 명시적으로 활성화한다.
         static void EnableLoopDiagnostics(bool enabled);
+        // 추출 옵션과 함께 켜진 성분 소유권 입력 보관을 설정한다.
+        static void EnableComponentOwnership(bool enabled, bool componentExtract);
         // MA 시작 인자와 평면 진단도 기존 SP6 파일·디버그 출력 경로를 사용한다.
         static void LogDiagnostic(const char* format, ...) noexcept;
         // RS 자식 설치 때 부모 요청 이후의 분리 이력을 반영하고 진단한다.
@@ -325,6 +329,16 @@ namespace Viewer
         void BuildPieceSkin(MeshComponent& piece, const GeometryBuffers& geometry,
             SkeletalPatchBuffers& patch, uint32_t body);
         std::shared_ptr<SkeletalPatchBuffers> m_SkinPatch;
+        struct OwnershipInput
+        {
+            PostCutGraph::Result Graph;
+            std::vector<PostCutGraph::Triangle> GraphTriangles;
+            std::vector<AnchorClassify::Cut> DedupCuts, NestedCuts;
+            AnchorClassify::Result Dedup, Nested;
+            bool Valid = false;
+            std::string Fallback;
+        };
+        std::unique_ptr<OwnershipInput> m_Ownership; // 유효 옵션에서만 할당하며 다음 요청/Reset까지 보존한다.
         // 추출된 section의 공통 N을 확정하고 체크 실행에서만 PS-1 결과를 기록한다.
         void CheckPatchSkin(const SkeletalPatchBuffers& patch);
         struct DetachRecord
@@ -407,7 +421,7 @@ namespace Viewer
         std::vector<uint32_t> m_BodySides{ 0, 1 }; // 기존 side 폴백용 몸체별 반공간이다.
         bool m_MASelectionUsed = false; // 미사용과 MA P=0을 구분한다.
         uint32_t m_SelectionPCount = 0; // 게시용 중복 제거 집합의 실제 P 수다.
-        std::vector<std::pair<uint32_t, uint32_t>> m_NestedCuts; // MASEL 중첩 후보(P, 자식)이며 MAANCH 진단 전용이다.
+        std::vector<std::pair<uint32_t, uint32_t>> m_NestedCuts; // MASEL 중첩 후보(P, 자식)이며 owner 입력과 MAANCH 진단에 쓴다.
         bool m_ForcedSingle = false; // MASEL 단일 P는 Missing loop도 게시 전 실패로 처리한다.
         bool m_OffsetCopy = false, m_DemoUnmask = false;
         uint32_t m_Demo = 0;

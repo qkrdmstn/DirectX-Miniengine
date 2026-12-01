@@ -105,6 +105,15 @@ static void CheckSingle()
     r = Run(s, parents, { MakeCut(0, 1, 0, 0, 0) });
     Check(r.B.empty() && r.NotSeparated.size() == 1);
 
+    // 원인 수집은 root 성분과 loop 양쪽을 보존하며 기존 분류 및 로그 필드를 바꾸지 않는다.
+    const auto explained = AnchorClassify::Classify(s.Cache, parents, s.Triangles, s.Graph,
+        { MakeCut(0, 1, 0, 0, 0) }, s.Loops, true);
+    Check(r.RootAnchorComps.empty() && r.EnclosingLoops.empty());
+    Check(explained.RootAnchorComps == std::vector<uint32_t>{ 0 });
+    Check(explained.EnclosingLoops.size() == 1);
+    Check((explained.EnclosingLoops[0] == std::array<uint32_t, 4>{ 0, 10, 0, 1 }));
+    Check(AnchorClassify::Format(explained) == AnchorClassify::Format(r));
+
     // 루트 anchor가 두 성분이면 면적이 큰 쪽이 A이고 작은 쪽은 독립이다.
     Scene split;
     split.Add(0, 0);

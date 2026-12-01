@@ -113,7 +113,7 @@ static uint32_t FindAnchor(uint32_t start, const std::vector<uint32_t>& parents,
 // 지배 joint 면적으로 A를 정하고 절단 loop로 B_i를 정하며 옛 자식 anchor 규칙은 비교용으로 함께 남긴다.
 Result Classify(const Cache& cache, const std::vector<uint32_t>& parents,
     const std::vector<PostCutGraph::Triangle>& triangles, const PostCutGraph::Result& graph,
-    const std::vector<Cut>& cuts, const LoopEdges& loops)
+    const std::vector<Cut>& cuts, const LoopEdges& loops, bool explain)
 {
     // 캐시와 위상 삼각형 수가 어긋나면 진단을 거절한다.
     if (cache.Joint.size() != triangles.size() || cache.Area.size() != triangles.size())
@@ -173,6 +173,10 @@ Result Classify(const Cache& cache, const std::vector<uint32_t>& parents,
             largest = entry.second;
         }
 
+    // 원인 진단을 요청한 경우에만 root anchor 성분 목록을 보관한다.
+    if (explain)
+        for (const auto& entry : rootComps) r.RootAnchorComps.push_back(entry.first);
+
     // 옛 규칙: 자식 anchor 성분을 B로 모으되 root 성분과 겹치면 분리 안 됨, 같은 성분은 최상위 P가 가진다.
     std::map<uint32_t, uint32_t> legacyOwners;
     for (size_t i = 0; i < cuts.size(); ++i)
@@ -214,6 +218,10 @@ Result Classify(const Cache& cache, const std::vector<uint32_t>& parents,
 
             // 성분이 확정된 loop만 쓰며 양쪽이 같거나 자식 쪽에 root anchor가 있으면 후보에서 뺀다.
             const auto pair = graph.LoopComp.find(loop.first);
+            if (explain)
+                r.EnclosingLoops.push_back({ cut.Parent, loop.first,
+                    pair == graph.LoopComp.end() ? UINT32_MAX : pair->second[cut.ChildSide],
+                    pair == graph.LoopComp.end() ? UINT32_MAX : pair->second[1 - cut.ChildSide] });
             if (pair == graph.LoopComp.end() || graph.AmbiguousLoops.count(loop.first)
                 || graph.UnresolvedLoops.count(loop.first)) continue;
             const uint32_t child = pair->second[cut.ChildSide], parent = pair->second[1 - cut.ChildSide];

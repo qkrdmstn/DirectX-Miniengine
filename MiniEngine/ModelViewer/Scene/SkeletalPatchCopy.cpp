@@ -1,4 +1,4 @@
-﻿#include "SkeletalPatchCopy.h"
+#include "SkeletalPatchCopy.h"
 #include "CutPerfLog.h"
 #include "CommandListManager.h"
 #include "GraphicsCore.h"
@@ -50,6 +50,7 @@ namespace Viewer
     namespace
     {
         bool g_MALoopDiagnostics = false;
+        bool g_MAComponentOwnership = false;
         RootSignature BodyClassifyRoots[2];
         ComputePSO BodyCpuPSO(L"Classify patch output bodies"), BodyGpuPSO(L"Classify GPU island bodies");
         RootSignature BodyCompactRoot;
@@ -358,7 +359,9 @@ namespace Viewer
             // 기존 패치 로그 경로를 유지하며 진단 실패만 무시한다.
             try
             {
-                PatchLog("%s", buildText().c_str());
+                const auto text = buildText();
+                // 내부에서 직접 출력한 진단의 빈 반환값은 파일을 다시 열지 않는다.
+                if (!text.empty()) PatchLog("%s", text.c_str());
             }
             catch (...)
             {
@@ -2540,17 +2543,20 @@ namespace Viewer
             result.ChildSides.push_back(crossing.ChildSide);
         }
 
-        // quiet에서는 중첩 진단 선택과 목록 문자열 계산을 모두 생략한다.
-        if (!CutPerf::Quiet())
+        // 유효 owner 입력은 quiet에서도 수집하고 owner off의 기존 선택 조건은 유지한다.
+        if (g_MAComponentOwnership || !CutPerf::Quiet())
         {
             const auto nested = SelectCrossingJoints(parents, positions, palettes,
                 result.Plane, model.m_InfluencingJoints, isDetached, nullptr, excludedParents, true);
-            std::string nestedRoots;
             for (const auto& crossing : nested)
-            {
-                nestedRoots += " P" + std::to_string(crossing.NodeId);
                 result.Nested.push_back({ crossing.NodeId, crossing.ChildNodeId });
-            }
+        }
+        // quiet에서는 진단 목록 문자열과 MASEL 출력을 생략한다.
+        if (!CutPerf::Quiet())
+        {
+            std::string nestedRoots;
+            for (const auto& crossing : result.Nested)
+                nestedRoots += " P" + std::to_string(crossing.first);
             std::string excluded;
             for (const auto& edge : diagnostics.Excluded)
                 excluded += " P" + std::to_string(std::get<0>(edge)) + "/child"
@@ -2687,6 +2693,10 @@ namespace Viewer
             PatchLog("SP7b C waiting RequestId=%llu\n", m_RequestId);
             return;
         }
+
+        // 다음 제출은 이전 요청의 소유권 입력을 이어받지 않는다.
+        m_Ownership.reset();
+
         // 후속 재시도만 문맥과 시간을 이어받고 새 요청은 이전 예약을 버린다.
         if (!m_Retry.Restarting)
         {
@@ -3582,6 +3592,7 @@ namespace Viewer
         m_Job.m_CompRequest = m_Retry.Index;
         m_Job.m_CompAttempt = m_Retry.Attempt;
         m_Job.m_NestedCuts = m_NestedCuts;
+        m_Job.m_OwnershipEnabled = g_MAComponentOwnership && m_MASelectionUsed;
 
         // 기본 실행은 단일 P를, 합집합 진단은 P_i 배열과 자식 snapshot을 제출한다.
         const bool submitted = unionCut.Roots.empty()
@@ -4739,7 +4750,8 @@ namespace Viewer
     // 다음 Static 후보 조회 전에 작업 무효화와 owner 삭제를 완료한다.
     void SkeletalPatchCopy::Reset(Scene& scene, PhysicsSystem& physics, CuttingSystem& cutting)
     {
-        // 명시적 초기화는 아직 시작하지 않은 재시도도 취소한다.
+        // 명시적 초기화는 소유권 입력과 아직 시작하지 않은 재시도도 취소한다.
+        m_Ownership.reset();
         m_Retry = {};
 
         // 추출 완료를 기다려 임시 자원을 해제하고 미게시 배치 snapshot도 버린다.
@@ -6558,21 +6570,34 @@ namespace Viewer
         const double start = CutPerf::NowMs();
         const std::vector<uint32_t> jointNodes(model.m_JointIndices.get(), model.m_JointIndices.get() + model.m_NumJoints);
         cache = std::make_shared<AnchorClassify::Cache>(AnchorClassify::BuildCache(model.m_SkinCpuSections, jointNodes));
-        PatchLog("MAANCH cache triangles=%zu expected=%zu ms=%.3f\n", cache->Joint.size(), triangles, CutPerf::NowMs() - start);
+        if (g_MALoopDiagnostics && !CutPerf::Quiet())
+            WritePatchLogSafely([&]()
+            {
+                // 로그 실패가 생성된 캐시의 유효성에 영향을 주지 않게 한다.
+                PatchLog("MAANCH cache triangles=%zu expected=%zu ms=%.3f\n", cache->Joint.size(), triangles, CutPerf::NowMs() - start);
+                return std::string();
+            });
         return *cache;
     }
 
-    // 후보 집합 하나를 분류해 MAANCH 한 줄로 남기며 실패는 사유만 기록한다.
-    static void LogAnchorSet(uint64_t request, uint32_t attempt, const char* set, const Model& model,
+    // 후보 집합을 한 번 분류하고 필요할 때만 기존 MAANCH 로그를 남긴다.
+    static bool ComputeAnchorSet(uint64_t request, uint32_t attempt, const char* set, const Model& model,
         const std::vector<NodeId>& parents, const std::vector<PostCutGraph::Triangle>& triangles,
         const PostCutGraph::Result& graph, const std::vector<AnchorClassify::Cut>& cuts,
-        const AnchorClassify::LoopEdges& loops, bool available)
+        const AnchorClassify::LoopEdges& loops, bool available, bool diagnostics, bool explain,
+        AnchorClassify::Result& output, std::string* failure)
     {
         // 후보 집합이 없으면 사유만 남긴다.
         if (!available)
         {
-            PatchLog("MAANCH request=%llu attempt=%u set=%s valid=0 reason=\"candidate set unavailable\"\n", request, attempt, set);
-            return;
+            if (failure) *failure = "candidate-set-unavailable";
+            if (diagnostics) WritePatchLogSafely([&]()
+            {
+                // 기존 후보 없음 진단을 유지한다.
+                PatchLog("MAANCH request=%llu attempt=%u set=%s valid=0 reason=\"candidate set unavailable\"\n", request, attempt, set);
+                return std::string();
+            });
+            return false;
         }
 
         // 분류 입력 오류도 게시 경로와 격리한다.
@@ -6580,14 +6605,27 @@ namespace Viewer
         {
             const auto& cache = GetAnchorCache(model, triangles.size());
             const double start = CutPerf::NowMs();
-            const auto result = AnchorClassify::Classify(cache, parents, triangles, graph, cuts, loops);
-            PatchLog("MAANCH request=%llu attempt=%u set=%s valid=1 %s ms=%.3f\n", request, attempt, set,
-                AnchorClassify::Format(result).c_str(), CutPerf::NowMs() - start);
+            output = AnchorClassify::Classify(cache, parents, triangles, graph, cuts, loops, explain);
+            if (diagnostics) WritePatchLogSafely([&]()
+            {
+                // 계산 결과와 별개로 기존 공통 필드를 출력한다.
+                PatchLog("MAANCH request=%llu attempt=%u set=%s valid=1 %s ms=%.3f\n", request, attempt, set,
+                    AnchorClassify::Format(output).c_str(), CutPerf::NowMs() - start);
+                return std::string();
+            });
+            return true;
         }
         catch (const std::exception& e)
         {
             // 실패 사유를 요청과 함께 남긴다.
-            PatchLog("MAANCH request=%llu attempt=%u set=%s valid=0 reason=\"%s\"\n", request, attempt, set, e.what());
+            if (failure) *failure = e.what();
+            if (diagnostics) WritePatchLogSafely([&]()
+            {
+                // 기존 분류 실패 필드를 유지한다.
+                PatchLog("MAANCH request=%llu attempt=%u set=%s valid=0 reason=\"%s\"\n", request, attempt, set, e.what());
+                return std::string();
+            });
+            return false;
         }
     }
 
@@ -6608,9 +6646,16 @@ namespace Viewer
         LogCapDiagnostics(result, m_Retry.Index, m_Retry.Attempt);
         LogCapCrossings(result, m_Retry.Index, m_Retry.Attempt);
 
-        // cap 진단 직후 그래프만 계산하고 출력은 측정 구간 밖에서 수행한다.
-        if (g_MALoopDiagnostics && !CutPerf::Quiet()) WritePatchLogSafely([&]()
+        // 유효 owner 요청은 quiet에서도 계산하고 진단 전용 요청은 기존 조건을 유지한다.
+        const bool ownership = m_Job.m_OwnershipEnabled;
+        const bool diagnostics = g_MALoopDiagnostics && !CutPerf::Quiet();
+        if (ownership || diagnostics)
         {
+            // 옵션이 꺼진 요청에는 저장용 할당이나 입력 복사가 없다.
+            if (ownership) m_Ownership = std::make_unique<OwnershipInput>();
+            OwnershipInput diagnosticInput;
+            auto& input = ownership ? *m_Ownership : diagnosticInput;
+
             // 진단 입력 실패도 게시 경로와 격리한다.
             try
             {
@@ -6620,22 +6665,28 @@ namespace Viewer
                         ? m_SkinPatch->GraphFailure : "input unavailable");
                 const double start = CutPerf::NowMs();
                 const auto& topo = m_Job.m_Input->GetSource()->m_WeldedEdgeTopology;
-                const auto graph = PostCutGraph::Build(topo,
+                auto& graph = input.Graph;
+                graph = PostCutGraph::Build(topo,
                     m_SkinPatch->GraphTriangles, uint32_t(m_SkinPatch->IslandSources.size()), result.CapSegments);
                 const double ms = CutPerf::NowMs() - start;
-                std::string sizes, loops;
-                uint32_t same = 0;
-                for (uint32_t size : graph.CompSize) sizes += (sizes.empty() ? "" : ",") + std::to_string(size);
-                for (const auto& loop : graph.LoopComp)
+                if (diagnostics) WritePatchLogSafely([&]()
                 {
-                    loops += (loops.empty() ? "" : ",") + std::to_string(loop.first) + ":"
-                        + std::to_string(loop.second[0]) + "/" + std::to_string(loop.second[1]);
-                    same += loop.second[0] == loop.second[1] && loop.second[0] != UINT32_MAX;
-                }
-                PatchLog("MACUTG request=%llu attempt=%u valid=1 nodes=%u comps=%zu compSizes=[%s] loops=%zu loopComps=[%s] sameCompLoops=%u ambiguousLoops=%zu unresolvedLoops=%zu boundaryEdges=%u nonManifoldEdges=%u ms=%.3f ms_nodes=%.3f ms_union=%.3f ms_loops=%.3f\n",
-                    m_Retry.Index, m_Retry.Attempt, graph.Nodes, graph.CompSize.size(), sizes.c_str(),
-                    graph.LoopComp.size(), loops.c_str(), same, graph.AmbiguousLoops.size(), graph.UnresolvedLoops.size(),
-                    topo.BoundaryEdges, topo.NonManifoldEdges, ms, graph.MsNodes, graph.MsUnion, graph.MsLoops);
+                    // 기존 그래프 진단은 공통 계산 결과에서 만든다.
+                    std::string sizes, loops;
+                    uint32_t same = 0;
+                    for (uint32_t size : graph.CompSize) sizes += (sizes.empty() ? "" : ",") + std::to_string(size);
+                    for (const auto& loop : graph.LoopComp)
+                    {
+                        loops += (loops.empty() ? "" : ",") + std::to_string(loop.first) + ":"
+                            + std::to_string(loop.second[0]) + "/" + std::to_string(loop.second[1]);
+                        same += loop.second[0] == loop.second[1] && loop.second[0] != UINT32_MAX;
+                    }
+                    PatchLog("MACUTG request=%llu attempt=%u valid=1 nodes=%u comps=%zu compSizes=[%s] loops=%zu loopComps=[%s] sameCompLoops=%u ambiguousLoops=%zu unresolvedLoops=%zu boundaryEdges=%u nonManifoldEdges=%u ms=%.3f ms_nodes=%.3f ms_union=%.3f ms_loops=%.3f\n",
+                        m_Retry.Index, m_Retry.Attempt, graph.Nodes, graph.CompSize.size(), sizes.c_str(),
+                        graph.LoopComp.size(), loops.c_str(), same, graph.AmbiguousLoops.size(), graph.UnresolvedLoops.size(),
+                        topo.BoundaryEdges, topo.NonManifoldEdges, ms, graph.MsNodes, graph.MsUnion, graph.MsLoops);
+                    return std::string();
+                });
 
                 // active이며 bad가 아닌 cap loop의 2D 선분을 leader별로 모은다.
                 AnchorClassify::LoopEdges loopEdges;
@@ -6655,8 +6706,11 @@ namespace Viewer
                 const auto axisU = Normalize(Cross(planeNormal, Abs(planeNormal.GetY()) < 0.9f
                     ? Math::Vector3(Math::kYUnitVector) : Math::Vector3(Math::kXUnitVector)));
                 const auto axisV = Cross(planeNormal, axisU);
+
+                // 제출 교점 하나를 평면 좌표와 자식 반공간으로 보존한다.
                 const auto makeCut = [&](const SkeletalPatchBuffers::CutCrossing& crossing, uint32_t child)
                 {
+                    // 입력 snapshot의 유효성과 좌표를 그대로 옮긴다.
                     AnchorClassify::Cut cut;
                     cut.Parent = crossing.Root;
                     cut.Child = child;
@@ -6668,7 +6722,8 @@ namespace Viewer
                 };
 
                 // 중복 제거 집합과 중첩 후보 집합의 교점 입력을 만든다.
-                std::vector<AnchorClassify::Cut> dedup, nested;
+                auto& dedup = input.DedupCuts;
+                auto& nested = input.NestedCuts;
                 const auto& crossings = m_SkinPatch->Crossings;
                 for (size_t i = 0; i < m_Job.m_CutRoots.size(); ++i)
                 {
@@ -6682,31 +6737,87 @@ namespace Viewer
                     else nested.push_back({ m_NestedCuts[i].first, m_NestedCuts[i].second });
                 }
 
-                // 두 후보 집합의 anchor 분류를 각각 남긴다.
+                // 두 후보 집합은 한 번만 분류하고 기존 진단도 같은 결과를 쓴다.
                 const auto& anchorModel = *m_Job.m_Input->GetSource();
-                LogAnchorSet(m_Retry.Index, m_Retry.Attempt, "dedup", anchorModel, m_Job.m_Parents,
-                    m_SkinPatch->GraphTriangles, graph, dedup, loopEdges, true);
-                LogAnchorSet(m_Retry.Index, m_Retry.Attempt, "nested", anchorModel, m_Job.m_Parents,
-                    m_SkinPatch->GraphTriangles, graph, nested, loopEdges, !nested.empty());
+                std::string dedupFailure, nestedFailure;
+                const bool dedupValid = ComputeAnchorSet(m_Retry.Index, m_Retry.Attempt, "dedup", anchorModel, m_Job.m_Parents,
+                    m_SkinPatch->GraphTriangles, graph, dedup, loopEdges, true, diagnostics, ownership && diagnostics,
+                    input.Dedup, ownership ? &dedupFailure : nullptr);
+                const bool nestedValid = ComputeAnchorSet(m_Retry.Index, m_Retry.Attempt, "nested", anchorModel, m_Job.m_Parents,
+                    m_SkinPatch->GraphTriangles, graph, nested, loopEdges, !nested.empty(), diagnostics, false,
+                    input.Nested, ownership ? &nestedFailure : nullptr);
+
+                // 모호하거나 미해결인 그래프와 분류 실패만 후속 단계의 폴백 사유로 보존한다.
+                if (ownership)
+                {
+                    if (!graph.AmbiguousLoops.empty()) input.Fallback = "ambiguous-loops";
+                    else if (!graph.UnresolvedLoops.empty()) input.Fallback = "unresolved-loops";
+                    else if (!dedupValid) input.Fallback = dedupFailure;
+                    else if (!nestedValid) input.Fallback = nestedFailure;
+                    input.Valid = input.Fallback.empty();
+                }
             }
             catch (const std::exception& e)
             {
                 // 진단 예외를 게시 경로와 격리하면서 요청과 첫 선분을 남긴다.
-                PatchLog("MACUTG request=%llu attempt=%u valid=0 reason=\"%s\" leader=%u/tri=%u\n",
-                    m_Retry.Index, m_Retry.Attempt, e.what(),
-                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[1],
-                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[0]);
+                if (ownership) input.Fallback = e.what();
+                if (diagnostics) WritePatchLogSafely([&]()
+                {
+                    // 기존 실패 필드와 선분 문맥을 그대로 남긴다.
+                    PatchLog("MACUTG request=%llu attempt=%u valid=0 reason=\"%s\" leader=%u/tri=%u\n",
+                        m_Retry.Index, m_Retry.Attempt, e.what(),
+                        result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[1],
+                        result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[0]);
+                    return std::string();
+                });
             }
             catch (...)
             {
                 // 표준 예외가 아닌 실패도 누락 없이 남긴다.
-                PatchLog("MACUTG request=%llu attempt=%u valid=0 reason=unknown leader=%u/tri=%u\n",
-                    m_Retry.Index, m_Retry.Attempt,
-                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[1],
-                    result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[0]);
+                if (ownership) input.Fallback = "unknown";
+                if (diagnostics) WritePatchLogSafely([&]()
+                {
+                    // 알 수 없는 실패도 기존 선분 문맥과 함께 남긴다.
+                    PatchLog("MACUTG request=%llu attempt=%u valid=0 reason=unknown leader=%u/tri=%u\n",
+                        m_Retry.Index, m_Retry.Attempt,
+                        result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[1],
+                        result.CapSegments.empty() ? UINT32_MAX : result.CapSegments.front()[0]);
+                    return std::string();
+                });
             }
-            return std::string();
-        });
+
+            // 보관 입력은 패치 수명과 독립적으로 유지하며 아직 소비하지 않는다.
+            if (ownership)
+            {
+                if (m_SkinPatch) input.GraphTriangles = std::move(m_SkinPatch->GraphTriangles);
+                if (diagnostics) WritePatchLogSafely([&]()
+                {
+                    // 게시용 dedup 집합의 분리 실패와 nested 분류 수를 함께 남긴다.
+                    std::string notSeparated;
+                    for (uint32_t p : input.Dedup.NotSeparated)
+                        notSeparated += (notSeparated.empty() ? "P" : ",P") + std::to_string(p);
+                    PatchLog("MAOWN stored valid=%u fallback=%s comps=%zu A=%u dedupB=%zu nestedB=%zu indep=%zu notSeparated=[%s]\n",
+                        input.Valid ? 1u : 0u, input.Fallback.empty() ? "none" : input.Fallback.c_str(),
+                        input.Graph.CompSize.size(), input.Dedup.A, input.Dedup.B.size(), input.Nested.B.size(),
+                        input.Dedup.Independent.size(), notSeparated.c_str());
+
+                    // 분리 실패 P의 교점을 감싼 loop와 root anchor 성분을 기록한다.
+                    std::string roots;
+                    for (uint32_t comp : input.Dedup.RootAnchorComps)
+                        roots += (roots.empty() ? "" : ",") + std::to_string(comp);
+                    for (uint32_t p : input.Dedup.NotSeparated)
+                    {
+                        std::string loops;
+                        for (const auto& loop : input.Dedup.EnclosingLoops)
+                            if (loop[0] == p)
+                                loops += (loops.empty() ? "" : ",") + std::to_string(loop[1]) + ":"
+                                    + std::to_string(loop[2]) + ":" + std::to_string(loop[3]);
+                        PatchLog("MAOWN why P=%u loops=[%s] rootAnchorComps=[%s]\n", p, loops.c_str(), roots.c_str());
+                    }
+                    return std::string();
+                });
+            }
+        }
 
         // 다른 batch 결과의 Last 값과 섞이지 않게 이 cut의 열린 경계 수를 보존한다.
         if (!CutPerf::Quiet())
@@ -6981,6 +7092,26 @@ namespace Viewer
     {
         // 옵션이 없는 실행은 시작 시 전달된 기본값 false를 유지한다.
         g_MALoopDiagnostics = enabled;
+    }
+
+    // 성분 추출과 함께 요청한 owner 옵션만 켜고 잘못된 조합은 한 번 알린다.
+    void SkeletalPatchCopy::EnableComponentOwnership(bool enabled, bool componentExtract)
+    {
+        // 실행 시작의 옵션 파싱에서 유효 여부를 고정한다.
+        g_MAComponentOwnership = enabled && componentExtract;
+
+        // 반복 설정에서도 무시 사유는 실행당 한 번만 기록한다.
+        static bool ignoredLogged = false;
+        if (enabled && !componentExtract && !ignoredLogged)
+        {
+            ignoredLogged = true;
+            if (CutPerf::Quiet()) Utility::Print("MAOWN ignored reason=comp-extract-off\n");
+            WritePatchLogSafely([]()
+            {
+                // 다른 MA 진단 옵션과 무관하게 잘못된 조합을 알린다.
+                return std::string("MAOWN ignored reason=comp-extract-off\n");
+            });
+        }
     }
 
     // MA 입력 진단을 기존 SP6 경로로 전달하고 로그 실패를 실행 경로에서 격리한다.
@@ -8828,9 +8959,9 @@ namespace Viewer
             fillCrossing(snapshot, m_CutChildren[i]);
         }
 
-        // MAANCH 진단 옵션에서만 MASEL 중첩 후보의 교점도 같은 규칙으로 보존한다.
+        // 진단 또는 유효 owner 요청에서 중첩 후보 교점을 같은 규칙으로 보존한다.
         patch.NestedCrossings.clear();
-        if (g_MALoopDiagnostics && !CutPerf::Quiet())
+        if (m_OwnershipEnabled || (g_MALoopDiagnostics && !CutPerf::Quiet()))
             for (const auto& cut : m_NestedCuts)
             {
                 SkeletalPatchBuffers::CutCrossing snapshot;
@@ -8853,8 +8984,8 @@ namespace Viewer
             patch.IslandSources, signs, group);
         cutPerfLabel.End();
 
-        // 진단 옵션에서만 Submit draw 순서의 제거 상태를 위상 번호로 옮긴다.
-        if (g_MALoopDiagnostics && !CutPerf::Quiet()) try
+        // 진단 또는 유효 owner 요청에서 제출 제거 상태를 위상 번호로 옮긴다.
+        if (m_OwnershipEnabled || (g_MALoopDiagnostics && !CutPerf::Quiet())) try
         {
             const auto& topo = model.m_WeldedEdgeTopology;
             patch.GraphFailure.clear();

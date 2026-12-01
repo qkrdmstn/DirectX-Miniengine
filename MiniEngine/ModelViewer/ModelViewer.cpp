@@ -122,6 +122,12 @@ namespace
             CommandLineArgs::GetInteger(L"ma-loop-diag", loopDiagnostics);
             Viewer::SkeletalPatchCopy::EnableLoopDiagnostics(loopDiagnostics == 1);
 
+            // 성분 소유권 입력은 값 1과 성분 추출 옵션이 함께 있을 때만 켠다.
+            uint32_t componentOwner = 0, componentExtract = 0;
+            CommandLineArgs::GetInteger(L"ma-comp-owner", componentOwner);
+            CommandLineArgs::GetInteger(L"ma-comp-extract", componentExtract);
+            Viewer::SkeletalPatchCopy::EnableComponentOwnership(componentOwner == 1, componentExtract == 1);
+
             // 원본 토큰에서 마지막 키와 다음 옵션에 가려진 값 누락을 찾는다.
             const wchar_t* keys[] = { L"ma-plane-center", L"ma-plane-normal",
                 L"ma-plane-half-width", L"ma-plane-half-height", L"ma-plane-list" };

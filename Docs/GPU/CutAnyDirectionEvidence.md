@@ -198,3 +198,16 @@ A=`-skeletal-break-demo 1 -skeletal-break-demo-bone mixamorig:RightUpLeg`, B=`-s
 - 한계: 겹친 shell의 여러 성분을 한 P가 소유할 수 있다. 실제 ragdoll 몸체 귀속·게시 변경은 CA-4c 이후 범위다.
 - 단계 크기 예외: CA-4b는 진단과 CPU 테스트를 함께 포함해 기존 약 760줄 규모의 예외를 유지하며, 이번 수정은 리뷰 지적 범위로 한정한다.
 - 리뷰 수정 CPU 검증(2026-12-01): 파일 헤더의 cl 명령(C++14, /utf-8 /W4 /O2)으로 컴파일·실행 exit 0, AnchorClassifyTests PASS. 산출물은 %TEMP%\CA4b-ReviewFix-20261201-093415에 보존했다. 새 파일 3개 BOM(EF BB BF) 확인. MSBuild·앱 실행은 수행하지 않았다.
+
+## CA-4c1 입력 승격 (2026-12-01)
+
+- 빌드: `MSBuild ModelViewer.slnx /m /p:Configuration=Release /p:Platform=Windows` exit 0(81.2초, Debug 미수행).
+- CPU: AnchorClassifyTests PASS, PostCutGraphTests PASS(파일 헤더 cl 명령, exe/obj 삭제).
+- 회귀: `-debug 1` 8/8 PASS(옵션 꺼짐).
+- variety(`-cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1`): 33사례/43요청 PASS 31 / REJECTED 12 / CRASH 0, CA-4b 결과와 class·outcome·reason diff 0, D3D12 ERROR/CORRUPTION 로그 0.
+- `MAOWN stored` 37회 전부 valid=1 fallback=none, valid=0 0회.
+- 셀 03(`-ma-loop-diag 1 -cap-loop-local-cross 1 -ma-comp-extract 1 -ma-comp-owner 1`, 2사례 PASS):
+  - CesiumMan: `MAOWN stored valid=1 fallback=none comps=4 A=3 dedupB=0 nestedB=2 indep=3 notSeparated=[P3]` / `MAOWN why P=3 loops=[0:0:3] rootAnchorComps=[0,3]`
+  - Xbot: `MAOWN stored valid=1 fallback=none comps=100 A=48 dedupB=1 nestedB=3 indep=98 notSeparated=[]`
+- `-ma-comp-owner 1`만 켠 실행(`-ma-comp-extract` 없음): 실행당 `MAOWN ignored reason=comp-extract-off` 정확히 1줄(CesiumMan·Xbot 각 1).
+- 산출물: %TEMP%\CA4c1-Verify-20261201-103844.

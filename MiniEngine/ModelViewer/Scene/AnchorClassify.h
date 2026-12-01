@@ -34,13 +34,15 @@ struct Result
     std::vector<std::pair<uint32_t, uint32_t>> LegacyB; // 비교용 옛 규칙(자식 joint 지배 삼각형)의 B
     std::vector<uint32_t> LegacyNotSeparated, LegacyExcluded, LegacyShare; // 옛 규칙 결과와 root 성분 비율(%)
     uint32_t Comps = 0;
+    std::vector<uint32_t> RootAnchorComps; // 요청한 진단에서만 root anchor 성분을 보존한다.
+    std::vector<std::array<uint32_t, 4>> EnclosingLoops; // 진단용 (P, leader, 자식 성분, 부모 성분)
 };
 // 삼각형 세 정점 weight 합이 가장 큰 joint를 고르며 동점이면 낮은 팔레트 번호를 쓴다.
 Cache BuildCache(const std::vector<SkinCpuSection>& sections, const std::vector<uint32_t>& jointNodes);
 // 후보 집합 하나를 loop 기반으로 분류하며 입력이 어긋나면 invalid_argument를 던진다.
 Result Classify(const Cache& cache, const std::vector<uint32_t>& parents,
     const std::vector<PostCutGraph::Triangle>& triangles, const PostCutGraph::Result& graph,
-    const std::vector<Cut>& cuts, const LoopEdges& loops);
+    const std::vector<Cut>& cuts, const LoopEdges& loops, bool explain = false);
 // MAANCH 로그의 공통 필드 문자열을 만든다.
 std::string Format(const Result& result);
 }
