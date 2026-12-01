@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4f1·4f2·4f2b 완료, CA-4f3a(이 커밋) 독립 조각 게시, 다음 CA-4f3b
+﻿상태: 진행 중 — CA-4f1·4f2·4f2b·4f3a 완료, CA-4f3b(이 커밋) 진단 완료
 
 # CA-4f/4g 독립 조각과 P=0 게시 결정
 
@@ -31,7 +31,7 @@
 | CA-4f2 | body 종류 표와 결정 7의 분기·불변식 전환, 독립 body snapshot(요청 pose 고정), 게시 연결(굽기 전 단계까지, 독립 body는 숨긴 채 장면 불변 거절 `indep publish pending`) | B가 있는 사례(셀 03 등)에서 body 종류·수 로그, 장면 불변 |
 | CA-4f2b | 결정 6 home 규칙 구현(완료): 순수 함수 + CPU 테스트, AnchorClassify 지배 joint 캐시 사용, `MAOWN home comps=` 진단 | CPU 3종 PASS; Xbot 01/02/03 독립 수 감소(몸통·팔 표면이 A/B로), CesiumMan 04 성분 1은 A, 회귀 8/8, owner·nested 불변 — 측정 절 참고 |
 | CA-4f3a (완료) | 결정 4·5: 독립 조각 게시(압축 Data 직접 사용)·kdop·SyncBodies 자동 등록, pending 거절 해제 | Release 빌드, 회귀 8/8, owner·nested 불변, indep 게시 증가 |
-| CA-4f3b | 독립 Data와 JointsAtCut 팔레트 스키닝의 오차 ≤1 mm 진단, 2초 뒤 낙하 ≥1 cm·바닥 접촉, 다중 독립 ComponentId 확인, 충돌 실패 주입 시 `collision=unavailable` 게시 확인, Xbot 06 home 미검출 조사 | 위 항목 |
+| CA-4f3b (진단 구현, 검증 중) | 독립 Data와 JointsAtCut 팔레트 스키닝의 오차 진단, 2초 뒤 낙하·바닥 접촉, 다중 독립 ComponentId 확인, 충돌 실패 주입 시 `collision=unavailable` 게시 확인, Xbot 06 home 미검출 조사. 옵션 `-ma-indep-checks 1`(굽기 오차·낙하·ID, `-ma-indep 1` 필요)과 `-ma-indep-collision-fail 1`(충돌 생성 실패 주입). 로그: `MAINDEP bake body= samples= max_err_mm= result=`(PASS는 0.01 mm 이하, 표본 최대 64), `MAINDEP fall body= drop_cm= contact= componentId= state= speed_cm_s= src= [paused=1]`(물리 정지 시 contact=unknown), `MAINDEP ids unique=`(게시 시), `MAINDEP fall ids unique=`(2초 뒤), `MAOWN indepHome comp= joint= area= homeComp= homeArea=` | 위 항목 |
 | CA-4g1 | 사후 P=0(04, 07#2, 08#3): 결정 8 | 세 칸 게시, constraint 변화 0, 실패·stale 주입 시 장면 불변 |
 | CA-4g2 | 사전 P=0(06): 결정 9·10 | 06 게시, 회귀 8/8, 조건 7 diff 0 |
 
@@ -92,3 +92,9 @@
 - Release 빌드·회귀 8/8 PASS. owner·nested는 CA-4f2b와 사례별로 같다.
 - indep: PASS 7 → 14. Xbot 01~08이 모두 게시된다. `collisionUnavailable=0`, D3D12 오류 0.
 - Xbot 06 hand 관찰: `MAOWN home comps=[]`(home 미검출), 독립 8개(760·264 tris 반복, Alpha_Joints 구체 조각 추정), `MAOWN comps` 표기에서 패치 노드 0으로 보이는 성분이 독립에 포함돼 결정 2 위반 여부 확인 필요, A 0 tris. CA-4f3b에서 조사한다.
+
+## CA-4f3b 조사 (Xbot 06 hand, CA-4f3a 로그 기준)
+
+- 결정 2 위반은 없다. `MAOWN indep=... comps=[i:a:b]`의 항목은 `성분:패치 노드 삼각형:원본 잔여 삼각형`이고, 이 목록은 독립이 아니라 A/B에 귀속되지 않은 후보 전체(`IndepAsA`)다. 패치 0인 성분(`shellNoPatch=86`)은 `ComponentOwnership::Build`와 `ApplyHomes`에서 독립 대상이 아니고 source에 남는다. 실제 독립은 `MAOWN home ... indep=[71,90~96]` 8개이며 모두 패치 노드가 있다.
+- 관절 구체 조각(264·760 tris 반복)이 독립이 되는 것은 home 규칙에 따른 결과로 추정한다. home은 joint별로 지배 면적이 가장 큰 성분 하나뿐이라, 작은 구체 성분은 같은 joint를 더 넓게 지배하는 표면 성분에 밀린다. 지배 joint 캐시는 전체 section(49112 tris)을 덮으므로 캐시 누락은 아니다. `MAOWN indepHome` 진단(독립 성분의 최대 지배 joint와 그 joint의 home 성분·면적)으로 다음 실행에서 확인한다. 규칙 변경(결정 6 개정)은 확인 뒤 별도로 판단한다.
+- A=0 tris는 A 성분에 패치 노드가 없어 압축된 A 조각이 비었다는 뜻이다(`MI4h1 body=0 ... empty skipped`). A 성분은 source에 그대로 남으며 이상이 아니다.

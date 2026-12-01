@@ -54,6 +54,8 @@ namespace Viewer
         bool g_MAComponentOwnership = false;
         bool g_MANested = false;
         bool g_MAIndependent = false;
+        bool g_MAIndependentChecks = false; // -ma-indep-checks 1: 독립 조각 굽기 오차·낙하 진단이다.
+        bool g_MAIndependentCollisionFail = false; // -ma-indep-collision-fail 1: 독립 충돌 생성을 실패시키는 진단 주입이다.
         RootSignature BodyClassifyRoots[2];
         ComputePSO BodyCpuPSO(L"Classify patch output bodies"), BodyGpuPSO(L"Classify GPU island bodies");
         RootSignature BodyCompactRoot;
@@ -122,7 +124,10 @@ namespace Viewer
                 && std::strncmp(format, "MANEST bodies=", 14) != 0
                 && std::strncmp(format, "MANEST fallback reason=", 23) != 0
                 && std::strncmp(format, "MANEST ignored reason=", 22) != 0
-                && std::strncmp(format, "MAINDEP ignored reason=", 22) != 0) return false;
+                && std::strncmp(format, "MAINDEP ignored reason=", 22) != 0
+                && std::strncmp(format, "MAINDEP bake ", 13) != 0
+                && std::strncmp(format, "MAINDEP fall ", 13) != 0
+                && std::strncmp(format, "MAINDEP ids ", 12) != 0) return false;
 
             // 가변 인자를 한 번 포맷하고 동일한 문자열을 두 출력에 쓴다.
             char line[1024];
@@ -4326,8 +4331,10 @@ namespace Viewer
     }
 
     // 임시 스키닝 PG를 절단 시점에 한 번 갱신하여 component-local Data와 비교한다.
+    // sampleLimit가 0이 아니면 정점을 그 수 안팎으로 균등 표본하고, 결과 포인터가 있으면 PS3 로그 대신 값으로 돌려준다.
     static void ValidatePieceSkinPose(const PatchSkinPublication* skin, const GeometryBuffers& geometry,
-        uint32_t diagnosticCase, const char* label)
+        uint32_t diagnosticCase, const char* label, uint32_t sampleLimit = 0,
+        double* resultError = nullptr, uint32_t* resultVertices = nullptr)
     {
         // 생성 실패와 빈 결과는 PASS로 집계하지 않는다.
         double maxError = INFINITY;
@@ -4364,11 +4371,15 @@ namespace Viewer
             const auto* actual = static_cast<const uint8_t*>(actualReadback.Map());
             const auto* expected = static_cast<const uint8_t*>(expectedReadback.Map());
             maxError = 0.0;
+            uint32_t visited = 0;
+            const uint32_t sampleStep = sampleLimit ? std::max(1u, (skin->VertexCount + sampleLimit - 1) / sampleLimit) : 1u;
             for (uint32_t i = 0; i < sections.size(); ++i)
             {
                 const auto& section = sections[i];
                 for (uint32_t v = 0; v < section.VertexCount; ++v)
                 {
+                    // 표본 간격에 맞지 않는 정점은 건너뛴다.
+                    if (visited++ % sampleStep) continue;
                     float a[3];
                     float b[3];
                     std::memcpy(a, actual + posed.GetOffset(i) + size_t(v) * PosedGeometry::VertexStride, sizeof(a));
@@ -4387,9 +4398,70 @@ namespace Viewer
             expectedReadback.Unmap();
         }
 
+        // 호출자가 결과를 받으면 값만 돌려주고 기존 PS3 로그는 남기지 않는다.
+        if (resultError)
+        {
+            *resultError = maxError;
+            if (resultVertices) *resultVertices = vertices;
+            return;
+        }
+
         // 지정된 mm 허용치와 로그 형식으로 case별 A/B 결과를 기록한다.
         PatchLog("PS3 case=%u side=%s vertices=%u maxError_mm=%.6f result=%s\n",
             diagnosticCase, label, vertices, maxError, maxError <= 0.01 ? "PASS" : "FAIL");
+    }
+
+    // 독립 body의 압축 Data를 요청 시점 팔레트(JointsAtCut)로 다시 스키닝한 결과와 표본 비교해 굽기 오차를 기록한다.
+    // 진단 전용이며 실패해도 게시 경로로 예외를 전파하지 않는다.
+    void SkeletalPatchCopy::CheckIndependentBake(MeshComponent& piece, const GeometryBuffers& geometry, uint32_t body)
+    {
+        try
+        {
+            // 요청 snapshot과 원본 revision이 없으면 비교할 수 없다.
+            const auto& snapshot = m_SkinSnapshots.at(body);
+            if (!snapshot.SkinningAllowed || !m_SourceRevision || !m_SkinPatch)
+            {
+                PatchLog("MAINDEP bake body=%u samples=0 skipped reason=skinning-unavailable\n", body);
+                return;
+            }
+
+            // 부착 보정이 항등이 되도록 임시 부착 노드 0을 둔 진단용 snapshot을 만든다.
+            PatchSkinPublication skin;
+            skin.Snapshot = snapshot;
+            skin.Snapshot.AttachNode = 0;
+            skin.Snapshot.AttachAtCut = Math::Matrix4(Math::kIdentity);
+            skin.Side = "I";
+
+            // 독립 body가 속한 압축 geometry의 정점 skin 기록을 만든다.
+            const bool built = BuildPatchSkinVertices(*m_SourceRevision, m_SkinPatch->TriangleSources,
+                geometry, skin.Snapshot, skin.Vertices, m_SkinPatch->Islands.TriangleSideBody);
+            if (built)
+            {
+                for (const auto& section : piece.GetGeometry()->GetSections())
+                {
+                    const auto& mesh = geometry.Meshes[section.SourceMesh];
+                    skin.Sections.push_back({ mesh.vbOffset / 28, mesh.vbSize / 28 });
+                    skin.VertexCount += mesh.vbSize / 28;
+                }
+            }
+
+            // 최대 64개 표본의 위치 오차(mm)를 구해 한 줄로 기록한다.
+            double maxError = INFINITY;
+            uint32_t samples = 0;
+            ValidatePieceSkinPose(built ? &skin : nullptr, geometry, 0, "I", 64, &maxError, &samples);
+            PatchLog("MAINDEP bake body=%u samples=%u max_err_mm=%.6f result=%s\n",
+                body, samples, maxError, maxError <= 0.01 ? "PASS" : "FAIL");
+        }
+        catch (const std::exception& error)
+        {
+            // 진단 실패는 게시를 막지 않고 사유만 남긴다.
+            PatchLog("MAINDEP bake body=%u failed: %.160s\n", body, error.what());
+        }
+        catch (...)
+        {
+            // 알 수 없는 실패도 게시 경로로 전파하지 않는다.
+            PatchLog("MAINDEP bake body=%u failed: unknown exception\n", body);
+        }
     }
 
     // A 조각 정점 중 SP7e2 경계 짝(위치 기준)과 경계 플래그를 대조해 누락(짝인데 플래그 없음)과 초과(플래그인데 짝 아님)를 센다.
@@ -4972,6 +5044,7 @@ namespace Viewer
         m_Ownership.reset();
         ClearNestedPlan();
         m_Retry = {};
+        m_IndepFall = {};
 
         // 추출 완료를 기다려 임시 자원을 해제하고 미게시 배치 snapshot도 버린다.
         m_Job.Cancel();
@@ -5371,6 +5444,9 @@ namespace Viewer
     // 복사본을 절단하고 재준비에서 저장한 HUD 거절 사유를 보존하며 재시도 상태를 갱신한다.
     bool SkeletalPatchCopy::Update(Scene& scene, CuttingSystem& cutting, SkeletalPatchResult& result)
     {
+        // 독립 조각 낙하 점검은 예약된 요청에서만 프레임마다 확인한다.
+        PollIndependentFall(scene);
+
         // Missing 정리가 끝난 다음 프레임에 고정 대상과 revision을 확인하고 다시 추출한다.
         if (m_Retry.Scheduled)
         {
@@ -6922,7 +6998,7 @@ namespace Viewer
             throw std::runtime_error("independent state count mismatch");
 
         // 요청 snapshot의 팔레트만 남기고 부착 보정과 애니메이션 추종을 제거한다.
-        // 현재 게시는 압축 Data를 직접 쓰므로 이 snapshot은 배열 크기 일치용이며, CA-4f3b의 JointsAtCut 오차 진단에서 쓸 예정이다.
+        // 현재 게시는 압축 Data를 직접 쓰므로 이 snapshot은 배열 크기 일치용이며, JointsAtCut 오차 진단(CheckIndependentBake)에서 쓴다.
         auto snapshot = m_SkinSnapshots.front();
         snapshot.Frozen.assign(snapshot.JointsAtCut.size(), 1);
         snapshot.AttachNode = UINT32_MAX;
@@ -7078,6 +7154,32 @@ namespace Viewer
                 for (const auto& body : plan.IndependentBodies)
                     independent += (independent.empty() ? "" : ",") + std::to_string(body[0]);
                 PatchLog("MAOWN home comps=[%s] indep=[%s]\n", homes.c_str(), independent.c_str());
+
+                // 독립으로 남은 성분마다 가장 넓게 지배하는 joint와 그 joint의 home 성분을 비교해 home 미검출 원인을 남긴다.
+                for (const auto& body : plan.IndependentBodies)
+                {
+                    const uint32_t comp = body[0];
+                    uint32_t joint = UINT32_MAX;
+                    double area = 0;
+                    for (const auto& dominated : input.DominatedArea.at(comp))
+                        if (dominated.second > area) { joint = dominated.first; area = dominated.second; }
+
+                    // 같은 joint를 가장 넓게 지배하는 성분이 home이다.
+                    uint32_t homeComp = UINT32_MAX;
+                    double homeArea = 0;
+                    for (uint32_t other = 0; other < input.DominatedArea.size() && joint != UINT32_MAX; ++other)
+                    {
+                        const auto found = input.DominatedArea[other].find(joint);
+                        if (found != input.DominatedArea[other].end() && found->second > homeArea)
+                        {
+                            homeComp = other;
+                            homeArea = found->second;
+                        }
+                    }
+                    // homeComp가 comp와 같으면 home인데도 독립으로 남은 것이므로 의도한 비교 결과다.
+                    PatchLog("MAOWN indepHome comp=%u joint=%d area=%.6g homeComp=%d homeArea=%.6g\n", comp,
+                        int(joint), area, int(homeComp), homeArea);
+                }
                 return std::string();
             });
 
@@ -7705,6 +7807,7 @@ namespace Viewer
         // 추출 fence를 기다리고 숨긴 owner와 압축 작업을 기존 수명 규칙으로 폐기한다.
         m_Job.Cancel();
         DiscardPreparedBodies(scene);
+        m_IndepFall = {};
         FinishRejectedRequest(failure);
     }
 
@@ -7771,6 +7874,13 @@ namespace Viewer
         uint32_t independent = 0;
         CommandLineArgs::GetInteger(L"ma-indep", independent);
         g_MAIndependent = independent == 1 && g_MAComponentOwnership;
+
+        // 독립 조각 진단 옵션은 독립 계획이 유효할 때만 켠다.
+        uint32_t independentChecks = 0, collisionFail = 0;
+        CommandLineArgs::GetInteger(L"ma-indep-checks", independentChecks);
+        CommandLineArgs::GetInteger(L"ma-indep-collision-fail", collisionFail);
+        g_MAIndependentChecks = g_MAIndependent && independentChecks == 1;
+        g_MAIndependentCollisionFail = g_MAIndependent && collisionFail == 1;
         static bool independentIgnoredLogged = false;
         if (independent == 1 && !g_MAComponentOwnership && !independentIgnoredLogged)
         {
@@ -7970,6 +8080,107 @@ namespace Viewer
         m_MultiPieces.clear();
     }
 
+    // 게시한 독립 조각마다 월드 원점 높이를 저장하고 2초 뒤 점검을 예약한다.
+    void SkeletalPatchCopy::StartIndependentFallCheck(const GameObject& owner)
+    {
+        // 이전 점검은 새 요청이 대체한다.
+        m_IndepFall = {};
+        m_IndepFall.Owner = owner.GetId();
+        m_IndepFall.StartMs = TopologyNowMs();
+
+        // 독립 body의 게시 컴포넌트와 원점 높이를 모은다.
+        for (size_t body = 0; body < m_BodyKinds.size() && body < m_PieceIds.size(); ++body)
+        {
+            if (m_BodyKinds[body] != ComponentOwnership::BodyKind::Independent) continue;
+            const auto* piece = owner.FindMeshComponent(m_PieceIds[body]);
+            if (!piece) continue;
+            DirectX::XMFLOAT3 origin;
+            XMStoreFloat3(&origin, piece->GetWorldTransform(owner.GetTransform()).GetTranslation());
+            IndependentFallBody entry;
+            entry.Id = m_PieceIds[body];
+            entry.Body = uint32_t(body);
+            entry.OriginY = origin.y;
+            m_IndepFall.Bodies.push_back(entry);
+        }
+        m_IndepFall.Active = !m_IndepFall.Bodies.empty();
+    }
+
+    // 물리 등록 직후 질량 중심 높이를 잡고 게시 2초 뒤 낙하량과 접촉 추정을 한 번 기록한다.
+    void SkeletalPatchCopy::PollIndependentFall(Scene& scene)
+    {
+        // 예약된 점검이 없으면 바로 돌아온다.
+        if (!m_IndepFall.Active) return;
+
+        // owner나 물리 시스템이 사라지면 점검을 취소한다.
+        auto* owner = scene.FindObject(m_IndepFall.Owner);
+        if (!owner || !m_Physics)
+        {
+            m_IndepFall = {};
+            return;
+        }
+
+        // body가 등록된 첫 프레임의 질량 중심 높이를 시작값으로 저장한다.
+        for (auto& entry : m_IndepFall.Bodies)
+        {
+            std::array<double, 3> com{};
+            if (!entry.HasCom && m_Physics->GetSimulationCenterOfMass(m_IndepFall.Owner, entry.Id, com))
+            {
+                entry.ComY = com[1];
+                entry.HasCom = true;
+            }
+        }
+
+        // 게시 2초가 지나기 전에는 기다린다.
+        if (TopologyNowMs() - m_IndepFall.StartMs < 2000.0) return;
+
+        // 조각마다 낙하량(cm)과 수면 상태 기반 접촉 추정을 기록한다.
+        bool unique = true;
+        std::set<ComponentId> ids;
+        for (const auto& entry : m_IndepFall.Bodies)
+        {
+            unique &= ids.insert(entry.Id).second;
+            std::array<double, 3> com{}, linear{}, angular{};
+            const bool hasNow = m_Physics->GetSimulationCenterOfMass(m_IndepFall.Owner, entry.Id, com);
+            const bool hasSpeed = m_Physics->GetSimulationVelocity(m_IndepFall.Owner, entry.Id, linear, angular);
+            const auto state = m_Physics->GetBodyState(m_IndepFall.Owner, entry.Id);
+            const double speed = hasSpeed ? std::sqrt(linear[0] * linear[0] + linear[1] * linear[1] + linear[2] * linear[2]) : 0.0;
+
+            // 질량 중심을 못 읽으면 원점 높이로 대신하고 출처를 표시한다.
+            double drop = 0.0;
+            const char* source = "none";
+            if (hasNow && entry.HasCom)
+            {
+                drop = entry.ComY - com[1];
+                source = "com";
+            }
+            else if (const auto* piece = owner->FindMeshComponent(entry.Id))
+            {
+                DirectX::XMFLOAT3 origin;
+                XMStoreFloat3(&origin, piece->GetWorldTransform(owner->GetTransform()).GetTranslation());
+                drop = entry.OriginY - origin.y;
+                source = "origin";
+            }
+
+            // 물리가 멈췄거나 body가 없으면 접촉을 판단할 수 없어 unknown으로 쓴다.
+            const bool paused = !m_Physics->IsSimulationRunning();
+            const bool known = !paused && state != PhysicsSystem::BodyState::None;
+
+            // 수면이거나 거의 멈춘 body는 바닥에 닿은 것으로, 그 외는 0으로 추정한다.
+            const char* contact = !known ? "unknown"
+                : (state == PhysicsSystem::BodyState::Asleep || speed < 0.01 ? "1" : "0");
+
+            // 조각 한 줄을 기록하고 정지 상태이면 paused=1을 덧붙인다.
+            PatchLog("MAINDEP fall body=%u drop_cm=%.2f contact=%s componentId=%llu state=%s speed_cm_s=%.1f src=%s%s\n",
+                entry.Body, drop * 100.0, contact, static_cast<unsigned long long>(entry.Id),
+                state == PhysicsSystem::BodyState::None ? "none" : (state == PhysicsSystem::BodyState::Asleep ? "asleep" : "awake"),
+                speed * 100.0, source, paused ? " paused=1" : "");
+        }
+
+        // 모든 조각 기록 뒤 id 유일성을 한 줄로 남기고 점검을 끝낸다.
+        PatchLog("MAINDEP fall ids unique=%d\n", int(unique));
+        m_IndepFall = {};
+    }
+
     // 독립 조각의 선택 section 위치를 읽어 kdop 충돌을 만들고 실패하면 빈 충돌로 false를 돌려준다.
     // 위치 읽기와 형상 생성은 부착 해제 조각의 충돌과 같은 CuttingSystem 함수를 쓴다.
     static bool BuildIndependentCollision(const GeometryRevision& revision, MiniCollision::AggregateGeom& out)
@@ -7978,6 +8189,9 @@ namespace Viewer
         out.ConvexElems.clear();
         try
         {
+            // 진단 옵션이 켜지면 충돌 생성 실패를 주입해 collision=unavailable 게시를 확인한다.
+            if (g_MAIndependentCollisionFail) throw std::runtime_error("Injected independent collision failure");
+
             // 생성 geometry와 선택 section의 정점 범위를 먼저 검증한다.
             const auto& generated = revision.GetGenerated();
             if (!generated)
@@ -8121,6 +8335,8 @@ namespace Viewer
             std::set<ComponentId> uniqueIds;
             for (const auto& piece : m_MultiPieces)
                 uniqueIds.insert(piece->GetId());
+            if (g_MAIndependentChecks)
+                PatchLog("MAINDEP ids unique=%d pieces=%zu\n", int(uniqueIds.size() == m_MultiPieces.size()), m_MultiPieces.size());
             if (uniqueIds.size() != m_MultiPieces.size())
                 throw std::runtime_error("indep component id duplicated");
         }
@@ -8213,6 +8429,9 @@ namespace Viewer
                 return std::string();
             });
         }
+
+        // 낙하 진단 옵션이 켜진 요청은 독립 조각의 게시 시점 높이를 기록한다.
+        if (g_MAIndependentChecks && !m_BodyKinds.empty()) StartIndependentFallCheck(*owner);
 
         // 성공한 batch의 root별 이력을 기존 패치와 새 조각에 같은 규칙으로 적용한다.
         PublishDetachRecord(scene, *owner, *source, owner->FindMeshComponent(m_PieceIds.front()), m_PieceIds, publishedRequest);
@@ -8311,6 +8530,9 @@ namespace Viewer
             if (body < m_BodyKinds.size() && m_BodyKinds[body] == ComponentOwnership::BodyKind::Independent)
             {
                 PatchLog("MAINDEP body=%u tris=%u static prepared visible=0\n", body, compacted->Triangles[body]);
+
+                // 굽기 오차 진단은 옵션이 켜진 요청에서만 실행한다.
+                if (g_MAIndependentChecks && !m_ForceStale) CheckIndependentBake(piece, *compacted->Geometry, body);
                 continue;
             }
 

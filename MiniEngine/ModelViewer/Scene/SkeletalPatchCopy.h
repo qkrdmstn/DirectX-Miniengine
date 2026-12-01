@@ -345,6 +345,27 @@ namespace Viewer
         };
         std::unique_ptr<OwnershipInput> m_Ownership; // 유효 옵션에서만 할당하며 다음 요청/Reset까지 보존한다.
         std::vector<ComponentOwnership::BodyKind> m_BodyKinds; // 독립 body가 있는 요청에서만 기존 분기를 대체한다.
+        // 독립 body의 압축 Data와 요청 pose 스키닝 결과를 표본 비교한다(-ma-indep-checks 1 진단).
+        void CheckIndependentBake(MeshComponent& piece, const GeometryBuffers& geometry, uint32_t body);
+        struct IndependentFallBody
+        {
+            ComponentId Id = 0;
+            uint32_t Body = 0;
+            double OriginY = 0, ComY = 0; // 게시 시점 월드 원점 높이와 물리 등록 후 질량 중심 높이(m)다.
+            bool HasCom = false;
+        };
+        struct IndependentFallCheck
+        {
+            bool Active = false;
+            double StartMs = 0;
+            ObjectId Owner = InvalidObjectId;
+            std::vector<IndependentFallBody> Bodies;
+        };
+        IndependentFallCheck m_IndepFall; // 게시 2초 뒤 낙하·접촉을 한 번 기록한 뒤 비운다.
+        // 게시한 독립 조각의 높이를 저장하고 낙하 점검을 예약한다.
+        void StartIndependentFallCheck(const GameObject& owner);
+        // 예약된 낙하 점검을 진행하고 2초 뒤 결과를 기록한다.
+        void PollIndependentFall(Scene& scene);
         uint32_t m_IndepNoCollisionPending = 0; // 게시 전 시도에서 충돌 없이 준비한 독립 body 수이며 게시 성공 때 m_Retry로 옮긴다.
         // A/B 상태 뒤에 요청 pose 고정 독립 body의 배열 슬롯을 준비한다.
         void PrepareIndependentState(size_t breakCount, size_t independentCount);
