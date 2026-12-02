@@ -269,7 +269,7 @@ namespace glTF
         void ProcessMaterials( json& materials );
         void ProcessTextures( json& textures );
         void ProcessSamplers( json& samplers );
-        void ProcessImages( json& images );
+        void ProcessImages( json& images, const std::string& fileStem );
         void ProcessSkins( json& skins );
         void ProcessMeshes( json& meshes, json& accessors );
         void ProcessNodes( json& nodes );
