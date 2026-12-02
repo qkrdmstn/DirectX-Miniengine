@@ -10,6 +10,10 @@ CA-4e4b(이 커밋, base `608e2a7a`): `RequestBody`가 nested P별 `BreakRequest
 
 CA-4e4a(base `55321d7b`): `SkeletalPatchCopy::EnableComponentOwnership`은 유효 owner에서만 `-ma-nested 1`을 허용한다. `PrepareOwnership`은 `ComponentOwnership::Input::BodyP`로 nested P별 body와 양쪽 표를 만들고 요청 pose의 body 상태를 소비한다. 빈 P는 기존 Missing 재시도를 쓰며 `FinishCutResult`는 압축 성공 로그 뒤 `nested publish pending`으로 무변경 거절한다. break·detach·`ConsumeMultiBreak` 게시 연결은 CA-4e4b다. CPU 소유권·SkeletalPatch 테스트 D/R PASS, GPU·런타임 미실행([결정](../GPU/CutAnyDirectionNested.md)).
 
+GO-2a(`7a8d1209`, 2026-12-01): `DiagnoseIslands`를 `PrepareIslandSigns`·`CompareIslandDistances`·`PrepareIslandCrossings`·`LabelIslandOracle`·`PrepareIslandGraph`·`CompareIslandGpu`·`LogIslandDiagnostics` 호출 흐름으로 나눴다(동작 불변). GO-2b(`691727a0`, 2026-12-01): `SkeletalPatchJob::BuildIslandsFromGpu`는 Status·번호·투표 readback만 검증해 CPU 점수 없는 독립 mirror를 채택한다. GPU 전용 요청의 비교용 readback은 생성·복사하지 않으며, `DiagnoseIslands`는 채택 성공 시 oracle을 생략하고 실패·미지원 시 같은 호출에서 `LabelIslandOracle`로 fallback한다. 부호·교차 snapshot 준비와 확정 표 이후 `PrepareIslandGraph` 순서를 유지하며 classify의 구조·override·64개 한도 및 ownerReady forceCpu 조건은 기존 경로를 따른다. 최소 점수 가드와 adopt·fallback 로그 포함; GO-2c 진단 집계·GO-3~4 후속, Release 빌드·Xbot 허벅지 body 수 동일([결정·결과](../GPU/GpuOnlyIsland.md#go-2b-결과)).
+
+GO-1(base `3dc0464a`, 2026-12-01): `SkeletalPatchJob::Submit`은 `-island-gpu-only`(기본 0)를 읽고 `m_IslandCompare`·`m_IslandGpu`·`m_ConsumeGpu`·`m_IslandGpuOnly`를 분리한다. 이 단계는 새 옵션에서도 기존 비교용 readback과 `DiagnoseIslands`의 CPU oracle·비교를 유지한다([결정](../GPU/GpuOnlyIsland.md)).
+
 CA-4e2: `SegmentJointSelection.h`의 `BuildNestedBodyPlan`은 유효 owner·집합 차이가 있을 때 MASEL 순서와 body별 반공간·nearest-P 그룹을 만든다. `SkeletalPatchCopy::RequestBody`는 요청 pose의 attachment·skin snapshot·Frozen·AnimFollow·A 전용 길이표를 `m_NestedPlan`에 별도 보관하고 loop 진단에서 MANEST를 남긴다. 기존 dedup 소유권·break·준비·게시 경로는 이 계획을 소비하지 않는다([결정](../GPU/CutAnyDirectionNested.md)).
 
 CA-4d1: `Scene/BoundaryBreakPlan.*`의 `BuildBoundaryBreakPlan`은 joint 트리·constraint·P 순서에서 nested Remove 경계별 Bodies/Enable을 만드는 순수 함수다. 실패는 빈 계획과 enum이며 엔진 연결은 CA-4d2다. `BoundaryBreakTests`로 단일·형제 결과를 손계산 기대값과 비교하고(엔진 `PrepareBreak`와의 직접 대조는 CA-4d2) 배치 분할·거절 원자성을 검사한다([결정](../GPU/CutAnyDirectionNested.md)).

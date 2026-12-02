@@ -93,6 +93,39 @@ namespace Viewer
         // 자동 진단이 완료 전에 다음 지역을 제출하지 않도록 상태를 읽는다.
         bool IsPending() const { return m_Fence != 0; }
     private:
+        // 한 번의 진단에서 부호와 oracle 입력 및 거리 비교 결과를 공유한다.
+        struct IslandDiagnosticState
+        {
+            std::vector<std::vector<int8_t>> Signs;
+            std::vector<std::vector<float>> CpuDistances;
+            std::vector<uint32_t> Frames;
+            std::vector<uint32_t> JointGroups;
+            bool CompareIslands = false;
+            bool DistanceMatch = false;
+        };
+        // 제출 포즈의 패치 정점 부호와 비교용 거리를 준비한다.
+        void PrepareIslandSigns(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+            float offset, IslandDiagnosticState& state);
+        // 원본 삼각형의 미계산 정점을 재스키닝하여 부호를 공유한다.
+        void PrepareIslandTriangleSigns(const std::array<uint32_t, 2>& source,
+            const MeshCutting::CutPlaneData& plane, float offset, IslandDiagnosticState& state);
+        // GPU 거리와 셀을 CPU 부호에 대조한다.
+        void CompareIslandDistances(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+            float offset, IslandDiagnosticState& state);
+        // 투표 그룹과 기본 및 중첩 교차 snapshot을 준비한다.
+        void PrepareIslandCrossings(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+            float offset, IslandDiagnosticState& state);
+        // CPU oracle 결과를 패치와 작업에 보관한다.
+        void LabelIslandOracle(SkeletalPatchBuffers& patch, IslandDiagnosticState& state);
+        // GPU 전용 회수 표를 검증하고 완성된 섬 표만 채택한다.
+        bool BuildIslandsFromGpu(SkeletalPatchBuffers& patch);
+        // 확정된 섬 표로 원본 상태와 패치 반평면 표를 준비한다.
+        void PrepareIslandGraph(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+            float offset, IslandDiagnosticState& state);
+        // GPU root와 번호 및 투표를 비교하여 mirror 채택을 판단한다.
+        void CompareIslandGpu(SkeletalPatchBuffers& patch, IslandDiagnosticState& state);
+        // 최종 섬 표의 요약과 상세 진단을 출력한다.
+        void LogIslandDiagnostics(SkeletalPatchBuffers& patch, bool positiveA, const std::string& modelName);
         friend class SkeletalPatchCopy; // 분류는 소비 승인된 job 표만 참조한다.
         bool m_ClassifyGpuReady = false;
         // 같은 제출 명령에서 저장한 입력과 출처를 CPU 기준 함수와 비교한다.
@@ -128,7 +161,9 @@ namespace Viewer
         void MarkIslandFallback(const char* reason);
         ReadbackBuffer m_DistanceReadback, m_CellReadback; // verify 전용
         Math::Vector4 m_DistancePlane;
-        bool m_IslandVerify = false;
+        bool m_IslandCompare = false; // CPU oracle 비교 요청
+        bool m_IslandGpuOnly = false; // 기존 비교 옵션이 없는 GPU 전용 요청
+        const char* m_IslandGpuOnlyFailure = nullptr; // 준비·상태 회수 실패 사유
         ReadbackBuffer m_Readback;
         ReadbackBuffer m_SourceReadback, m_PoseReadback, m_OriginsReadback;
         ReadbackBuffer m_OutputReadback;

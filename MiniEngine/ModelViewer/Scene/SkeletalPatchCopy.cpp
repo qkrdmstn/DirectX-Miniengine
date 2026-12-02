@@ -9348,7 +9348,7 @@ namespace Viewer
             m_CompResult.AddTris, expected, extracted, m_CompEnabled ? int(missing) : -1, m_CompAnalyzed ? 1u : 0u);
     }
 
-    // 컴포넌트 제거 상태를 보관하고 추출과 GPU 섬 번호·투표를 같은 제출에 기록한다.
+    // 섬 옵션을 해석하고 컴포넌트 제거 상태와 추출·GPU 섬 번호·투표를 같은 제출에 기록한다.
     bool SkeletalPatchJob::Submit(const MeshComponent& source, const MeshCutting::CutPlaneData& plane,
         const std::vector<std::vector<uint32_t>>& mask, const Math::Matrix4& world,
         uint32_t node, bool diagnostic, bool influence, const std::vector<NodeId>& parents, uint32_t child,
@@ -9505,13 +9505,16 @@ namespace Viewer
         m_Output->LocalBounds.Create(L"Patch counts and local bounds", 11, 4, metadata);
         m_Output->TriangleSources.Create(L"Patch triangle sources", uint32_t(triangles), 12);
 
-        // 기본 경로는 유지하고 GPU 옵션에서만 거리와 셀 버퍼를 만든다.
-        uint32_t islandGpu = 0, islandVerify = 0;
+        // GPU 실행·CPU 비교·결과 채택·oracle 생략 의도를 독립 옵션으로 해석한다.
+        uint32_t islandGpu = 0, islandVerify = 0, islandGpuOnly = 0;
         CommandLineArgs::GetInteger(L"island-gpu", islandGpu);
         CommandLineArgs::GetInteger(L"island-gpu-verify", islandVerify);
-        m_IslandVerify = islandGpu != 0 || islandVerify != 0;
-        m_IslandGpu = islandGpu || m_IslandVerify;
-        m_ConsumeGpu = islandGpu != 0;
+        CommandLineArgs::GetInteger(L"island-gpu-only", islandGpuOnly);
+        m_IslandCompare = islandGpu != 0 || islandVerify != 0;
+        m_IslandGpu = m_IslandCompare || islandGpuOnly != 0;
+        m_ConsumeGpu = islandGpu != 0 || islandGpuOnly != 0;
+        m_IslandGpuOnly = islandGpuOnly != 0 && !m_IslandCompare;
+        m_IslandGpuOnlyFailure = nullptr;
 
         // 이번 제출의 섬 판정 경로는 CPU로 시작하고 GPU 투표를 시도할 때만 바꾼다.
         m_IslandPath = "cpu";
@@ -9527,7 +9530,8 @@ namespace Viewer
         if (m_IslandDispatchLimited)
         {
             m_IslandGpu = false;
-            m_IslandVerify = false;
+            m_IslandCompare = false;
+            m_IslandGpuOnlyFailure = "dispatch-limit";
 
             // 디스패치 한계로 GPU 판정을 생략한 사실을 경로 기록에 반영한다.
             MarkIslandFallback("dispatch-limit");
@@ -9542,8 +9546,10 @@ namespace Viewer
             || weightWords > UINT32_MAX / 4 || weightWords * 4 > 256ull * 1024 * 1024))
         {
             m_IslandGpu = false;
-            m_IslandVerify = false;
-            Utility::Printf("Island GPU UF fallback reason=vote-size\n");
+            m_IslandCompare = false;
+            m_IslandGpuOnlyFailure = "vote-size";
+            if (!m_IslandGpuOnly)
+                Utility::Printf("Island GPU UF fallback reason=vote-size\n");
 
             // 투표 버퍼 크기 초과를 경로 기록에 반영한다.
             MarkIslandFallback("vote-size");
@@ -9604,14 +9610,14 @@ namespace Viewer
                 m_VoteWeights.Create(L"Island bind weights and groups", uint32_t(weights.size()), 4);
                 m_IslandVote.Create(L"Island vote output", words, 4);
                 m_VoteReadback.Create(L"Island vote mirror", words, 4);
-                if (m_IslandVerify)
+                if (m_IslandCompare)
                     m_ParentReadback.Create(L"Island parent readback", nodes, 4);
                 m_DistancePlane = Transpose(Invert(world)) * plane.WorldPlane;
 
                 // GPU 코너 출력과 선택적 검증 회수 버퍼를 만든다.
                 m_CornerDistance.Create(L"Island corner distances", uint32_t(triangles), 12);
                 m_CornerCell.Create(L"Island corner cells", uint32_t(triangles), 12);
-                if (m_IslandVerify)
+                if (m_IslandCompare)
                 {
                     m_DistanceReadback.Create(L"Island distance verification", uint32_t(triangles), 12);
                     m_CellReadback.Create(L"Island cell verification", uint32_t(triangles), 12);
@@ -9640,8 +9646,10 @@ namespace Viewer
 
             // 이번 요청의 모든 섬 패스를 생략하고 CPU 라벨링을 유지한다.
             m_IslandGpu = false;
-            m_IslandVerify = false;
-            Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
+            m_IslandCompare = false;
+            m_IslandGpuOnlyFailure = "gpu-prepare";
+            if (!m_IslandGpuOnly)
+                Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
 
             // GPU 준비 실패를 경로 기록에 반영한다.
             MarkIslandFallback("gpu-prepare");
@@ -9723,8 +9731,10 @@ namespace Viewer
 
                 // 추출 command list는 계속 사용하고 CPU 라벨링으로 처리한다.
                 m_IslandGpu = false;
-                m_IslandVerify = false;
-                Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
+                m_IslandCompare = false;
+                m_IslandGpuOnlyFailure = "gpu-prepare";
+                if (!m_IslandGpuOnly)
+                    Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
 
                 // GPU 준비 실패를 경로 기록에 반영한다.
                 MarkIslandFallback("gpu-prepare");
@@ -9818,6 +9828,9 @@ namespace Viewer
             compute.TransitionResource(m_Output->LocalBounds, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
             compute.TransitionResource(m_CornerDistance, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
             compute.TransitionResource(m_CornerCell, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+
+            // 섬 단계 GPU 시간을 잰다. "-whole" 접미사가 없어 gpu_sum_ms에는 더해지지 않는다.
+            CutPerf::Gpu cutPerfIsland(compute, "Island-gpu");
             compute.SetRootSignature(DistanceRoot);
             compute.SetPipelineState(DistancePSO);
             compute.SetBufferSRV(1, m_Output->TriangleSources);
@@ -9842,8 +9855,8 @@ namespace Viewer
                 compute.Dispatch(std::min(groups, 65535u), (groups + 65534) / 65535);
             }
 
-            // 검증 전용 복사도 추출 fence에 포함하고 일반 GPU 옵션에서는 회수하지 않는다.
-            if (m_IslandVerify)
+            // 비교 요청에서만 거리·셀을 추출 fence로 회수한다.
+            if (m_IslandCompare)
             {
                 graphics.CopyBuffer(m_DistanceReadback, m_CornerDistance);
                 graphics.CopyBuffer(m_CellReadback, m_CornerCell);
@@ -9923,7 +9936,10 @@ namespace Viewer
             }
             graphics.CopyBuffer(m_VoteReadback, m_IslandVote);
             graphics.CopyBuffer(m_StatusReadback, m_IslandStatus);
-            if (m_IslandVerify)
+
+            // 투표 결과와 상태 복사까지 포함해 섬 단계 타이머를 닫는다.
+            cutPerfIsland.End();
+            if (m_IslandCompare)
                 graphics.CopyBuffer(m_ParentReadback, m_IslandParent);
         }
 
@@ -9965,7 +9981,7 @@ namespace Viewer
             return false;
 
         // 디스패치 한계로 생략한 요청도 quiet와 무관하게 CPU fallback 사유를 남긴다.
-        if (m_IslandDispatchLimited)
+        if (m_IslandDispatchLimited && !m_IslandGpuOnly)
             Utility::Printf("Island GPU UF fallback reason=dispatch-limit\n");
 
         // 기존 fence 완료 뒤 UF 상태를 읽고 출력은 계속 CPU 경로로 계산한다.
@@ -9986,9 +10002,13 @@ namespace Viewer
                 m_IslandConverged = status[0] == 0;
                 m_GpuIslandCount = m_IslandConverged ? status[1] : 0;
                 const uint32_t error = status[0];
-                if (error)
-                    Utility::Printf("Island GPU UF fallback reason=not-converged/verify-failed iterations=%u\n", m_IslandK);
-                else Utility::Printf("Island GPU UF converged iterations=%u\n", m_IslandK);
+                if (!m_IslandGpuOnly)
+                {
+                    // 기존 비교 요청의 수렴 로그를 그대로 유지한다.
+                    if (error)
+                        Utility::Printf("Island GPU UF fallback reason=not-converged/verify-failed iterations=%u\n", m_IslandK);
+                    else Utility::Printf("Island GPU UF converged iterations=%u\n", m_IslandK);
+                }
 
                 // 수렴하지 못한 요청은 CPU 섬 판정으로 폴백한 것으로 기록한다.
                 if (error)
@@ -9996,7 +10016,10 @@ namespace Viewer
             }
             catch (const std::exception& error)
             {
-                Utility::Printf("Island GPU UF fallback reason=status-map %s\n", error.what());
+                // GPU 전용 요청은 같은 진단 호출에서 CPU로 재계산한다.
+                m_IslandGpuOnlyFailure = "status-map";
+                if (!m_IslandGpuOnly)
+                    Utility::Printf("Island GPU UF fallback reason=status-map %s\n", error.what());
 
                 // 상태 회수 실패를 경로 기록에 반영한다.
                 MarkIslandFallback("status-map");
@@ -10087,21 +10110,17 @@ namespace Viewer
         return true;
     }
 
-    // CPU oracle과 GPU mirror를 비교하고 선택한 섬 표를 cap 보정에 전달한다.
-    // quiet에서는 결과 계산을 유지하고 섬별 상세 로그의 이름 조회만 생략한다.
-    void SkeletalPatchJob::DiagnoseIslands(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
-        float offset, bool positiveA, const std::string& modelName)
+    // 제출 포즈의 패치 정점 부호와 비교용 거리를 준비한다.
+    void SkeletalPatchJob::PrepareIslandSigns(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+        float offset, IslandDiagnosticState& state)
     {
-        // 함수 전체 CPU 시간을 기존 성능 로그 옵션에서만 기록한다.
-        CutPerf::Cpu cutPerfCpu("DiagnoseIslands");
-
         // skin section별 제출 프레임을 찾고 아직 계산하지 않은 부호를 표시한다.
-        // 정점 재스키닝과 평면 부호 계산 시간을 따로 잰다.
-        CutPerf::Cpu cutPerfSigns("DiagnoseIslands-reskin-sign");
         const auto& model = *m_Input->GetSource();
-        std::vector<std::vector<int8_t>> signs(model.m_SkinCpuSections.size());
-        std::vector<std::vector<float>> cpuDistances(m_IslandVerify ? signs.size() : 0);
-        std::vector<uint32_t> frames(signs.size(), UINT32_MAX);
+        auto& signs = state.Signs;
+        signs.resize(model.m_SkinCpuSections.size());
+        state.CpuDistances.resize(state.CompareIslands ? signs.size() : 0);
+        auto& frames = state.Frames;
+        frames.assign(signs.size(), UINT32_MAX);
         for (size_t s = 0; s < m_SkinSections.size(); ++s)
         {
             const uint32_t skin = m_SkinSections[s];
@@ -10110,50 +10129,72 @@ namespace Viewer
             frames.at(skin) = uint32_t(s);
         }
 
-        // 패치와 진단 incident가 공유하는 정점 부호를 같은 스키닝 식으로 계산한다.
-        const auto prepareSigns = [&](const std::array<uint32_t, 2>& source)
-        {
-            const uint32_t skin = source[0];
-            const auto& section = model.m_SkinCpuSections.at(skin);
-            if (signs[skin].empty())
-                signs[skin].resize(section.size(), 2);
-            if (m_IslandVerify && cpuDistances[skin].empty())
-                cpuDistances[skin].resize(section.size());
-            for (uint32_t k = 0; k < 3; ++k)
-            {
-                const uint32_t v = model.m_LatticeTopology.Indices.at(skin).at(source[1] * 3 + k);
-                if (signs[skin][v] != 2)
-                    continue;
-                const auto& vertex = section.at(v);
-                Math::Vector4 skinned(Math::kZero);
-                uint32_t sum = 0;
-                for (uint32_t weight : vertex.Weights)
-                    sum += weight;
-                for (uint32_t j = 0; j < 4; ++j)
-                    if (vertex.Weights[j])
-                        skinned = skinned + (m_IslandJoints.at(section.StartJoint + vertex.Joints[j]).posXform
-                            * Math::Vector4(vertex.Position[0], vertex.Position[1], vertex.Position[2], 1))
-                            * (float(vertex.Weights[j]) / std::max(sum, 1u));
-                const Math::Vector3 local(m_IslandFrames.at(frames.at(skin)) * skinned);
-                const Math::Vector3 world(m_SourceWorld * Math::Vector4(local, 1));
-                const float distance = Math::Dot(plane.WorldPlane,
-                    Math::Vector4(world + Math::Vector3(offset, 0, 0), 1));
-                signs[skin][v] = std::abs(distance) <= 1e-5f ? 0 : distance > 0 ? 1 : -1;
-                if (m_IslandVerify)
-                    cpuDistances[skin][v] = distance;
-            }
-        };
-
         // 실제 패치가 사용하는 정점만 먼저 준비한다.
-        for (const auto& source : patch.IslandSources) prepareSigns(source);
+        for (const auto& source : patch.IslandSources)
+            PrepareIslandTriangleSigns(source, plane, offset, state);
+    }
 
-        // 모든 비교가 성공해야 동일 번호의 CPU 점수와 GPU 표를 함께 소비한다.
-        bool distanceMatch = false;
-        bool partitionMatch = false;
-        bool numberMatch = false;
+    // 원본 삼각형의 미계산 정점을 재스키닝하여 부호를 공유한다.
+    void SkeletalPatchJob::PrepareIslandTriangleSigns(const std::array<uint32_t, 2>& source,
+        const MeshCutting::CutPlaneData& plane, float offset, IslandDiagnosticState& state)
+    {
+        // 제출 프레임과 공유 부호 저장소를 참조한다.
+        const auto& model = *m_Input->GetSource();
+        auto& signs = state.Signs;
+        auto& cpuDistances = state.CpuDistances;
+        const bool compareIslands = state.CompareIslands;
+        const auto& frames = state.Frames;
+
+        // 아직 계산하지 않은 코너만 재스키닝하여 부호와 거리를 보관한다.
+        const uint32_t skin = source[0];
+        const auto& section = model.m_SkinCpuSections.at(skin);
+        if (signs[skin].empty())
+            signs[skin].resize(section.size(), 2);
+        if (compareIslands && cpuDistances[skin].empty())
+            cpuDistances[skin].resize(section.size());
+        for (uint32_t k = 0; k < 3; ++k)
+        {
+            // 같은 정점의 중복 계산을 건너뛴다.
+            const uint32_t v = model.m_LatticeTopology.Indices.at(skin).at(source[1] * 3 + k);
+            if (signs[skin][v] != 2)
+                continue;
+
+            // 제출 팔레트의 가중치로 정점을 재스키닝한다.
+            const auto& vertex = section.at(v);
+            Math::Vector4 skinned(Math::kZero);
+            uint32_t sum = 0;
+            for (uint32_t weight : vertex.Weights)
+                sum += weight;
+            for (uint32_t j = 0; j < 4; ++j)
+                if (vertex.Weights[j])
+                    skinned = skinned + (m_IslandJoints.at(section.StartJoint + vertex.Joints[j]).posXform
+                        * Math::Vector4(vertex.Position[0], vertex.Position[1], vertex.Position[2], 1))
+                        * (float(vertex.Weights[j]) / std::max(sum, 1u));
+
+            // 복사본 이동을 적용한 평면 거리와 부호를 보관한다.
+            const Math::Vector3 local(m_IslandFrames.at(frames.at(skin)) * skinned);
+            const Math::Vector3 world(m_SourceWorld * Math::Vector4(local, 1));
+            const float distance = Math::Dot(plane.WorldPlane,
+                Math::Vector4(world + Math::Vector3(offset, 0, 0), 1));
+            signs[skin][v] = std::abs(distance) <= 1e-5f ? 0 : distance > 0 ? 1 : -1;
+            if (compareIslands)
+                cpuDistances[skin][v] = distance;
+        }
+    }
+
+    // GPU 거리와 셀을 CPU 부호에 대조하고 기존 검증 로그를 남긴다.
+    void SkeletalPatchJob::CompareIslandDistances(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+        float offset, IslandDiagnosticState& state)
+    {
+        // 앞서 계산한 부호와 비교 승인 상태를 참조한다.
+        const auto& model = *m_Input->GetSource();
+        auto& signs = state.Signs;
+        auto& cpuDistances = state.CpuDistances;
+        const bool compareIslands = state.CompareIslands;
+        auto& distanceMatch = state.DistanceMatch;
 
         // Poll의 fence 완료 뒤 실제 이동 평면으로 코너별 부호와 셀을 대조한다.
-        if (m_IslandVerify)
+        if (compareIslands)
         {
             // 두 Map과 비교 중 예외가 나도 성공한 매핑을 범위 종료 시 해제한다.
             try
@@ -10199,12 +10240,18 @@ namespace Viewer
                 Utility::Printf("Island GPU verify FAIL: %s\n", error.what());
             }
         }
+    }
 
+    // oracle 투표 그룹과 제출 포즈의 기본 및 중첩 교차 snapshot을 준비한다.
+    void SkeletalPatchJob::PrepareIslandCrossings(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+        float offset, IslandDiagnosticState& state)
+    {
         // 요청당 한 번 공통 분류기로 팔레트 joint의 몸체 그룹을 읽는다.
-        cutPerfSigns.End();
+        const auto& model = *m_Input->GetSource();
         const std::vector<uint32_t> jointNodes(model.m_JointIndices.get(), model.m_JointIndices.get() + model.m_NumJoints);
         const auto groups = BuildCutBodyGroups(m_Parents, jointNodes, m_CutRoots);
-        std::vector<uint32_t> jointGroups(model.m_NumJoints, 0);
+        auto& jointGroups = state.JointGroups;
+        jointGroups.assign(model.m_NumJoints, 0);
         if (!groups.NodeGroups.empty())
         {
             for (uint32_t joint = 0; joint < model.m_NumJoints; ++joint)
@@ -10278,6 +10325,15 @@ namespace Viewer
                 fillCrossing(snapshot, cut.second);
                 patch.NestedCrossings.push_back(snapshot);
             }
+    }
+
+    // 준비한 부호와 몸체 그룹으로 CPU oracle을 실행하고 결과를 보관한다.
+    void SkeletalPatchJob::LabelIslandOracle(SkeletalPatchBuffers& patch, IslandDiagnosticState& state)
+    {
+        // 준비된 정점 부호와 팔레트 그룹을 oracle에 전달한다.
+        const auto& model = *m_Input->GetSource();
+        const auto& signs = state.Signs;
+        const auto& jointGroups = state.JointGroups;
 
         // 투표 중에는 계층을 다시 탐색하지 않고 그룹 표만 조회한다.
         const auto group = [&](uint32_t joint)
@@ -10291,6 +10347,214 @@ namespace Viewer
         patch.Islands = m_IslandLabels = LabelPatchIslands(model.m_LatticeTopology, model.m_SkinCpuSections,
             patch.IslandSources, signs, group);
         cutPerfLabel.End();
+    }
+
+    namespace
+    {
+        // 프로세스 수명 동안 GPU 전용 요청의 채택과 fallback 횟수를 사유별로 보관한다.
+        struct IslandGpuOnlyTotals
+        {
+            uint32_t Adopt = 0;
+            uint32_t Fallback = 0;
+            std::map<std::string, uint32_t> Reasons;
+        };
+        IslandGpuOnlyTotals g_IslandGpuOnlyTotals;
+
+        // 요청 결과를 누적하고 합계 한 줄과 사유별 짧은 줄을 출력한다.
+        void RecordIslandGpuOnly(const char* fallbackReason)
+        {
+            // 채택이면 채택 횟수를, fallback이면 전체와 사유별 횟수를 센다.
+            if (!fallbackReason)
+                ++g_IslandGpuOnlyTotals.Adopt;
+            else
+            {
+                ++g_IslandGpuOnlyTotals.Fallback;
+                ++g_IslandGpuOnlyTotals.Reasons[fallbackReason];
+            }
+
+            // 합계를 한 줄로 출력한다.
+            Utility::Printf("Island GPU-only totals adopt=%u fallback=%u\n", g_IslandGpuOnlyTotals.Adopt,
+                g_IslandGpuOnlyTotals.Fallback);
+
+            // 사유별 횟수는 버퍼 한도를 넘지 않도록 한 줄씩 출력한다.
+            for (const auto& entry : g_IslandGpuOnlyTotals.Reasons)
+                Utility::Printf("Island GPU-only reason %s=%u\n", entry.first.c_str(), entry.second);
+        }
+    }
+
+    // 세 회수 표를 순서대로 검증하고 완성된 GPU 전용 섬 표만 채택한다.
+    bool SkeletalPatchJob::BuildIslandsFromGpu(SkeletalPatchBuffers& patch)
+    {
+        // 준비 단계 실패와 미지원 요청은 회수 표를 읽지 않는다.
+        const char* reason = m_IslandGpuOnlyFailure;
+        if (!reason && !m_IslandGpu)
+            reason = "gpu-disabled";
+        if (!reason && !m_VoteSupported)
+            reason = "dynamic-root";
+        try
+        {
+            if (!reason)
+            {
+                // 성공한 매핑은 이후 검증 실패와 예외에서도 해제한다.
+                const auto unmap = [](ReadbackBuffer* buffer)
+                {
+                    // 읽기 매핑의 수명을 현재 검증 범위로 제한한다.
+                    buffer->Unmap();
+                };
+                const auto* status = static_cast<const uint32_t*>(m_StatusReadback.Map());
+                const std::unique_ptr<ReadbackBuffer, decltype(unmap)> statusMap(&m_StatusReadback, unmap);
+                const size_t triangles = patch.IslandSources.size();
+                const uint32_t count = status[1];
+                if (status[0] != 0)
+                    reason = "not-converged";
+                else if (triangles > m_VoteCapacity || count > triangles * 2 || !m_VoteGroups
+                    || (triangles != 0 && count == 0))
+                    reason = "island-count";
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // UF 수렴과 별개로 투표 overflow를 먼저 검사한다.
+                const auto* data = static_cast<const uint32_t*>(m_VoteReadback.Map());
+                const std::unique_ptr<ReadbackBuffer, decltype(unmap)> voteMap(&m_VoteReadback, unmap);
+                const size_t stride = m_VoteGroups + 5;
+                const size_t table = size_t(m_VoteCapacity) * 2 * stride;
+                const size_t tail = table + size_t(m_VoteCapacity) * 2;
+                if (data[tail + 2] != 0)
+                    reason = "overflow";
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // 정수 투표의 근접 결과는 CPU double 판정으로 돌린다.
+                for (uint32_t i = 0; i < count; ++i)
+                    if (data[i * stride + m_VoteGroups + 4] != 0)
+                        reason = "near";
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // 실제 패치 삼각형의 양쪽 섬 번호 범위를 검사한다.
+                const auto* numbers = static_cast<const std::array<uint32_t, 2>*>(m_NumberReadback.Map());
+                const std::unique_ptr<ReadbackBuffer, decltype(unmap)> numberMap(&m_NumberReadback, unmap);
+                for (size_t t = 0; t < triangles; ++t)
+                    for (uint32_t side = 0; side < 2; ++side)
+                        if (numbers[t][side] != UINT32_MAX && numbers[t][side] >= count)
+                            reason = "island-number";
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // 섬 몸체와 삼각형 몸체 및 기본값의 그룹 범위를 검사한다.
+                for (uint32_t i = 0; i < count; ++i)
+                    if (data[i * stride + m_VoteGroups + 2] >= m_VoteGroups)
+                        reason = "body-range";
+                for (size_t t = 0; t < triangles; ++t)
+                    for (uint32_t side = 0; side < 2; ++side)
+                        if (data[table + t * 2 + side] != UINT32_MAX
+                            && data[table + t * 2 + side] >= m_VoteGroups)
+                            reason = "body-range";
+                if (data[tail] >= m_VoteGroups || data[tail + 1] >= m_VoteGroups)
+                    reason = "side-default";
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // 빈 mirror를 GPU 섬 수와 실제 삼각형 수로 구성한다.
+                IslandLabels mirror;
+                mirror.IslandCount = count;
+                mirror.Islands.resize(count);
+                mirror.TriangleSideIsland.assign(numbers, numbers + triangles);
+                mirror.TriangleSideBody.resize(triangles);
+                std::memcpy(mirror.SideDefault, data + tail, 8);
+                std::vector<uint32_t> totals(count, 0);
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    // CPU 점수는 생성하지 않고 GPU 메타데이터만 보관한다.
+                    auto& island = mirror.Islands[i];
+                    island.Scores.clear();
+                    island.Triangles = data[i * stride + m_VoteGroups];
+                    island.Side = data[i * stride + m_VoteGroups + 1];
+                    island.Body = data[i * stride + m_VoteGroups + 2];
+                }
+
+                // 없는 side와 몸체 표 및 섬별 삼각형 수를 상호 검증한다.
+                for (size_t t = 0; t < triangles; ++t)
+                {
+                    // 각 삼각형에는 적어도 한쪽의 표면이 있어야 한다.
+                    bool available = false;
+                    for (uint32_t side = 0; side < 2; ++side)
+                    {
+                        // 없는 side는 섬 번호와 몸체가 모두 무효값이어야 한다.
+                        const uint32_t id = numbers[t][side];
+                        const uint32_t body = data[table + t * 2 + side];
+                        mirror.TriangleSideBody[t][side] = body;
+                        if (id == UINT32_MAX)
+                        {
+                            if (body != UINT32_MAX)
+                                reason = "table-consistency";
+                            continue;
+                        }
+
+                        // 유효한 side는 동일 섬의 몸체와 방향에 대응해야 한다.
+                        available = true;
+                        ++totals[id];
+                        if (mirror.Islands[id].Side != side || mirror.Islands[id].Body != body)
+                            reason = "table-consistency";
+                    }
+                    if (!available)
+                        reason = "table-consistency";
+                }
+                for (uint32_t i = 0; i < count; ++i)
+                    if (!totals[i] || totals[i] != mirror.Islands[i].Triangles)
+                        reason = "triangle-count";
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // side별 몸체 다수결과 작은 몸체 우선 동점 규칙도 검사한다.
+                std::vector<std::array<uint32_t, 2>> bodyTotals(m_VoteGroups, { 0, 0 });
+                for (const auto& island : mirror.Islands)
+                    bodyTotals[island.Body][island.Side] += island.Triangles;
+                for (uint32_t side = 0; side < 2; ++side)
+                {
+                    // 표와 독립적으로 계산한 기본 몸체가 회수 값과 같아야 한다.
+                    uint32_t best = 0;
+                    for (uint32_t body = 1; body < m_VoteGroups; ++body)
+                        if (bodyTotals[body][side] > bodyTotals[best][side])
+                            best = body;
+                    if (mirror.SideDefault[side] != best)
+                        reason = "default-consistency";
+                }
+                if (reason)
+                    throw std::runtime_error(reason);
+
+                // 복사까지 성공한 완성 표만 이동해 부분 반영을 피한다.
+                IslandLabels labels = mirror;
+
+                // 예외가 날 수 있는 복사가 끝난 뒤에 집계해 fallback과의 이중 집계를 피한다.
+                RecordIslandGpuOnly(nullptr);
+                patch.Islands = std::move(mirror);
+                m_IslandLabels = std::move(labels);
+                m_ClassifyGpuReady = true;
+                Utility::Printf("Island GPU-only adopt islands=%u tris=%zu\n", count, triangles);
+                return true;
+            }
+        }
+        catch (const std::exception&)
+        {
+            // 회수나 임시 표 할당 실패도 같은 요청의 CPU oracle로 돌린다.
+            if (!reason)
+                reason = "readback/prepare";
+        }
+
+        // 실패한 임시 표는 노출하지 않고 호출자가 oracle을 실행한다.
+        Utility::Printf("Island GPU-only fallback reason=%s\n", reason);
+        RecordIslandGpuOnly(reason);
+        return false;
+    }
+
+    // 확정된 섬 표로 원본 부호와 제거 상태 및 패치의 반평면 표를 준비한다.
+    void SkeletalPatchJob::PrepareIslandGraph(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+        float offset, IslandDiagnosticState& state)
+    {
+        // 확정된 섬 표와 부호 저장소를 참조한다.
+        const auto& model = *m_Input->GetSource();
+        const auto& signs = state.Signs;
 
         // 진단 또는 유효 owner 요청에서 제출 제거 상태를 위상 번호로 옮긴다.
         if (m_OwnershipEnabled || (g_MALoopDiagnostics && !CutPerf::Quiet())) try
@@ -10304,7 +10568,7 @@ namespace Viewer
                 for (uint32_t t = topo.SectionFirstTriangle[section]; t < topo.SectionFirstTriangle[section + 1]; ++t)
                 {
                     // 패치 밖 잔여 원본도 동일 제출 pose로 부호를 준비한다.
-                    prepareSigns({uint32_t(section), t - topo.SectionFirstTriangle[section]});
+                    PrepareIslandTriangleSigns({uint32_t(section), t - topo.SectionFirstTriangle[section]}, plane, offset, state);
                     for (uint32_t k = 0; k < 3; ++k)
                         patch.GraphTriangles[t].Signs[k] = signs.at(section).at(model.m_LatticeTopology.Indices.at(section)
                             .at(3 * (t - topo.SectionFirstTriangle[section]) + k));
@@ -10336,7 +10600,8 @@ namespace Viewer
                 for (uint32_t k = 0; k < 3; ++k)
                     item.Signs[k] = signs.at(source[0]).at(model.m_LatticeTopology.Indices.at(source[0]).at(3 * source[1] + k));
                 for (uint32_t side = 0; side < 2; ++side)
-                    if (patch.Islands.TriangleSideIsland.at(t)[side] != UINT32_MAX) item.Sides |= 1u << side;
+                    if (patch.Islands.TriangleSideIsland.at(t)[side] != UINT32_MAX)
+                        item.Sides |= 1u << side;
             }
         }
         catch (const std::exception& e)
@@ -10351,9 +10616,19 @@ namespace Viewer
             patch.GraphFailure = "unknown input preparation";
             patch.GraphTriangles.clear();
         }
+    }
+
+    // GPU root와 번호 및 투표를 비교하여 기존 조건으로 mirror를 채택한다.
+    void SkeletalPatchJob::CompareIslandGpu(SkeletalPatchBuffers& patch, IslandDiagnosticState& state)
+    {
+        // 거리 검증 결과를 이어받아 root와 번호 및 투표를 대조한다.
+        const bool compareIslands = state.CompareIslands;
+        const bool distanceMatch = state.DistanceMatch;
+        bool partitionMatch = false;
+        bool numberMatch = false;
 
         // 검증된 셀만 역참조하고 GPU root와 CPU 섬 번호의 양방향 대응을 비교한다.
-        if (m_IslandVerify && distanceMatch && m_IslandConverged)
+        if (compareIslands && distanceMatch && m_IslandConverged)
         {
             try
             {
@@ -10410,7 +10685,7 @@ namespace Viewer
         }
 
         // 수렴한 GPU 번호 표를 보정 전 CPU 첫 등장 번호와 정확히 비교한다.
-        if (m_IslandVerify && m_IslandConverged)
+        if (compareIslands && m_IslandConverged)
         {
             try
             {
@@ -10497,7 +10772,7 @@ namespace Viewer
                 for (size_t t = 0; t < patch.IslandSources.size(); ++t)
                     for (uint32_t side = 0; side < 2; ++side)
                         mismatch += mirror.TriangleSideBody[t][side] != patch.Islands.TriangleSideBody[t][side];
-                if (m_IslandVerify)
+                if (compareIslands)
                     Utility::Printf("Island GPU vote %s: mismatch=%u near=%u islands=%u\n", mismatch ? "FAIL" : "PASS", mismatch, nearCount, m_GpuIslandCount);
                 const char* reason = overflow ? "overflow" : nearCount ? "near"
                     : !metadataMatch ? "metadata" : mismatch ? "vote" : nullptr;
@@ -10524,7 +10799,7 @@ namespace Viewer
 
                 // 투표 표 회수 실패를 경로 기록에 반영한다.
                 MarkIslandFallback("vote-map");
-                if (m_IslandVerify)
+                if (compareIslands)
                     Utility::Printf("Island GPU vote FAIL: mismatch=1 near=0 islands=%u\n", m_GpuIslandCount);
             }
         }
@@ -10539,6 +10814,13 @@ namespace Viewer
             const bool notAttempted = !m_VoteSupported && m_IslandConverged && distanceMatch && partitionMatch && numberMatch;
             MarkIslandFallback(notAttempted ? "not-attempted" : reason);
         }
+    }
+
+    // 선택된 섬 표의 요약과 quiet 조건에 따른 상세 진단을 출력한다.
+    void SkeletalPatchJob::LogIslandDiagnostics(SkeletalPatchBuffers& patch, bool positiveA, const std::string& modelName)
+    {
+        // 최종 섬 표의 이름 진단에 사용할 모델을 참조한다.
+        const auto& model = *m_Input->GetSource();
 
         // 선택한 최종 섬 표의 기존 진단을 이어간다.
         uint32_t reassigned = 0;
@@ -10556,6 +10838,15 @@ namespace Viewer
             // 섬별 최대 기여 joint와 이름을 상세 로그에 기록한다.
             for (const auto& island : patch.Islands.Islands)
             {
+                // GPU 전용 섬은 CPU 점수와 대표 joint 진단을 생략하고 GPU 요약만 남긴다.
+                if (island.Scores.empty())
+                {
+                    PatchLog("MI2 island side=%u tris=%u body=%u (gpu-only)\n", island.Side, island.Triangles,
+                        island.Body);
+                    continue;
+                }
+
+                // CPU 점수가 있는 섬의 기존 상세 진단을 유지한다.
                 uint32_t joint = UINT32_MAX;
                 double score = 0;
                 for (const auto& entry : island.JointScores)
@@ -10570,6 +10861,36 @@ namespace Viewer
                     island.Body, node, SafeDiagnosticNodeName(modelName, node).c_str(), score);
             }
         }
+    }
+
+    // 부호와 snapshot을 준비한 뒤 GPU 전용 채택 또는 oracle 및 비교를 실행한다.
+    void SkeletalPatchJob::DiagnoseIslands(SkeletalPatchBuffers& patch, const MeshCutting::CutPlaneData& plane,
+        float offset, bool positiveA, const std::string& modelName)
+    {
+        // 함수 전체 CPU 시간을 기존 성능 로그 옵션에서만 기록한다.
+        CutPerf::Cpu cutPerfCpu("DiagnoseIslands");
+
+        // 기존 비교 옵션만 CPU 거리와 oracle 비교를 요청한다.
+        const bool compareIslands = m_IslandCompare;
+
+        // 거리 검증까지 포함하는 기존 재스키닝 타이머 구간을 유지한다.
+        CutPerf::Cpu cutPerfSigns("DiagnoseIslands-reskin-sign");
+        IslandDiagnosticState state;
+        state.CompareIslands = compareIslands;
+        PrepareIslandSigns(patch, plane, offset, state);
+        CompareIslandDistances(patch, plane, offset, state);
+        cutPerfSigns.End();
+
+        // 교차 snapshot과 oracle 및 그래프 준비의 기존 예외 경계를 유지한다.
+        PrepareIslandCrossings(patch, plane, offset, state);
+        if (!m_IslandGpuOnly || !BuildIslandsFromGpu(patch))
+            LabelIslandOracle(patch, state);
+        PrepareIslandGraph(patch, plane, offset, state);
+
+        // 기존 비교 경로에서만 GPU 채택을 판단한 뒤 최종 진단을 출력한다.
+        if (!m_IslandGpuOnly)
+            CompareIslandGpu(patch, state);
+        LogIslandDiagnostics(patch, positiveA, modelName);
     }
 
     // 제출 프레임의 제거 상태와 GPU 입력으로 CPU 개수와 압축 출처 순서를 검사한다.

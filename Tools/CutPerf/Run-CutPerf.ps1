@@ -268,6 +268,9 @@ function Get-StageMetrics($c) {
     foreach ($g in 'Extract-whole', 'Extract-mode0', 'Extract-mode1', 'Extract-mode2', 'Extract-mode6', 'BodyClassify-whole', 'BodyCompact-whole', 'PatchSkinBuild-whole', 'SourceMaskCompactIB-whole') {
         if ($c.G.ContainsKey($g)) { $r["gpu_us_$g"] = $c.G[$g] }
     }
+
+    # 섬 단계 GPU 시간은 gpu_sum_ms와 별도 열로 맨 뒤에 추가한다(값이 없으면 행이 없다).
+    if ($c.G.ContainsKey('Island-gpu')) { $r['gpu_us_Island-gpu'] = $c.G['Island-gpu'] }
     return $r
 }
 
@@ -504,6 +507,7 @@ Add-Line '  publish_cpu           break result -> pieces committed and PrepareMe
 Add-Line '  TOTAL_request_to_publish, frames_spanned   whole request and graphics frames spent'
 Add-Line '  cutter_*_ms           the cutter''s own GPU timestamps (clip/boundary/cap/finalize), always available'
 Add-Line '  gpu_us_*              GPU timestamp pairs of whole passes (only with gpuTimers=ON)'
+Add-Line '  gpu_us_Island-gpu     island GPU pass (distance to vote copy), nested in Extract-whole; not in gpu_sum_ms; absent when the island GPU pass is off'
 Add-Line 'Instrumentation overhead = compare cut_quiet_gpuOn_full vs cut_quiet_gpuOff_full (CPU stage rows). Logging overhead = cut_loud_gpuOff_full vs cut_quiet_gpuOff_full.'
 Add-Line 'only-target configs also remove the other objects'' physics bodies and draws: compare CPU only within the same configuration.'
 Add-Line ''
