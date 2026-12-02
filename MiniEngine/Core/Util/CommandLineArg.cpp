@@ -1,4 +1,4 @@
-//
+﻿//
 // Copyright (c) Microsoft. All rights reserved.
 // This code is licensed under the MIT License (MIT).
 // THIS CODE IS PROVIDED *AS IS* WITHOUT WARRANTY OF
@@ -82,5 +82,12 @@ namespace CommandLineArgs
         {
             value = val;
         });
+    }
+
+    // 코드에서 명령행 인수 하나를 직접 지정해 이후 Get 조회가 같은 값을 읽게 한다.
+    void Set(const wchar_t* key, const std::wstring& value)
+    {
+        // 같은 키가 이미 있으면 값을 덮어쓴다.
+        m_argumentMap[key] = value;
     }
 }

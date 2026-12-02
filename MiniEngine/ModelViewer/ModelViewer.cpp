@@ -34,6 +34,7 @@
 #include "ShadowCamera.h"
 #include "Display.h"
 #include "Scene/ObjectSelection.h"
+#include "Scene/GoodCutCases.h"
 #include "Scene/TransformGizmo.h"
 #include "Scene/CutPlaneSystem.h"
 #include "Scene/CutPlaneRenderer.h"
@@ -60,6 +61,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cwchar>
+#include <stdexcept>
 #include <shellapi.h>
 
 using namespace GameCore;
@@ -277,6 +279,43 @@ namespace
             return MeshCutting::TryBuildCutPlaneData({ 2 * HalfWidth, 2 * HalfHeight }, owner * local, plane);
         }
     };
+
+    // -good-cut-demo 사례를 기존 골격 시연 인수로 풀어 인수 표에 채운다.
+    // 다른 시연·평면·캡처 인수와 함께 지정하면 거절하고 알 수 없는 사례는 가능한 이름을 알려준다.
+    void ApplyGoodCutDemo()
+    {
+        // 인수가 없으면 아무 것도 바꾸지 않는다.
+        std::wstring name;
+        if (!CommandLineArgs::GetString(L"good-cut-demo", name))
+            return;
+
+        // 직접 지정하는 시연·평면·캡처 인수와의 혼용을 거절한다.
+        std::wstring ignored;
+        for (const wchar_t* key : { L"skeletal-break-demo", L"skeletal-break-demo-bone", L"skeletal-break-demo-bone-fraction",
+            L"ma-plane-center", L"ma-plane-normal", L"ma-plane-half-width", L"ma-plane-half-height",
+            L"ma-plane-list", L"capture", L"skeletal-break-demo-cut-time", L"skeletal-break-demo-tilt",
+            L"skeletal-break-demo-anim", L"skeletal-break-demo-next", L"skeletal-break-demo-switch",
+            L"skeletal-break-demo-unmask" })
+            if (CommandLineArgs::GetString(key, ignored))
+                throw std::invalid_argument("good-cut-demo cannot be combined with skeletal-break-demo, bone, ma-plane or capture");
+
+        // 사례 이름을 찾고 없으면 가능한 이름 전체를 메시지에 담는다.
+        const Viewer::GoodCutCase* found = Viewer::FindGoodCutCase(name);
+        if (!found)
+        {
+            std::string message = "unknown good-cut-demo case; valid:";
+            for (const Viewer::GoodCutCase& entry : Viewer::kGoodCutCases)
+                message += " " + std::string(entry.Name, entry.Name + std::wcslen(entry.Name));
+            throw std::invalid_argument(message);
+        }
+
+        // 모델·시작 pose 절단·평면 목록을 직접 지정한 것과 같게 채우고 간격은 지정이 없을 때만 2초로 둔다.
+        CommandLineArgs::Set(L"skeletal-break-demo", std::to_wstring(found->DemoModel));
+        CommandLineArgs::Set(L"skeletal-break-demo-cut-time", L"0");
+        CommandLineArgs::Set(L"ma-plane-list", found->PlaneList);
+        if (!CommandLineArgs::GetString(L"skeletal-break-demo-delay", ignored))
+            CommandLineArgs::Set(L"skeletal-break-demo-delay", L"2");
+    }
 }
 
 class ModelViewer : public GameCore::IGameApp
@@ -633,6 +672,8 @@ void ModelViewer::Startup( void )
     // 기존 옵션 파싱과 자원 준비 전에 MA 입력 오류를 시연 실패로 확정한다.
     try
     {
+        // -good-cut-demo는 다른 옵션을 읽기 전에 기존 인수로 풀어 둔다.
+        ApplyGoodCutDemo();
         m_MAPlane.Parse();
     }
     catch (const std::exception& error)

@@ -1,4 +1,4 @@
-//
+﻿//
 // Copyright (c) Microsoft. All rights reserved.
 // This code is licensed under the MIT License (MIT).
 // THIS CODE IS PROVIDED *AS IS* WITHOUT WARRANTY OF
@@ -19,4 +19,5 @@ namespace CommandLineArgs
     bool GetInteger(const wchar_t* key, uint32_t& value);
     bool GetFloat(const wchar_t* key, float& value);
     bool GetString(const wchar_t* key, std::wstring& value);
+    void Set(const wchar_t* key, const std::wstring& value);
 }
