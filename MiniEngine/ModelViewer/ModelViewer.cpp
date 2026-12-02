@@ -112,8 +112,8 @@ namespace
         // 원본 토큰의 MA 값 누락을 검사하고 네 평면 인자를 함께 검증한다.
         void Parse()
         {
-            // 공통 GPU 절단의 loop 내부 교차 판정은 명시한 값 1에서만 켠다.
-            uint32_t loopLocalCross = 0;
+            // 공통 GPU 절단의 loop 내부 교차 판정은 기본으로 켜며 명시한 값 0에서만 끈다.
+            uint32_t loopLocalCross = 1;
             CommandLineArgs::GetInteger(L"cap-loop-local-cross", loopLocalCross);
             MeshCutting::SetCapLoopLocalCross(loopLocalCross == 1);
 
@@ -122,8 +122,8 @@ namespace
             CommandLineArgs::GetInteger(L"ma-loop-diag", loopDiagnostics);
             Viewer::SkeletalPatchCopy::EnableLoopDiagnostics(loopDiagnostics == 1);
 
-            // 성분 소유권 입력은 값 1과 성분 추출 옵션이 함께 있을 때만 켠다.
-            uint32_t componentOwner = 0, componentExtract = 0;
+            // 성분 소유권 입력과 성분 추출은 기본으로 켜며 명시한 값 0으로 각각 끈다.
+            uint32_t componentOwner = 1, componentExtract = 1;
             CommandLineArgs::GetInteger(L"ma-comp-owner", componentOwner);
             CommandLineArgs::GetInteger(L"ma-comp-extract", componentExtract);
             Viewer::SkeletalPatchCopy::EnableComponentOwnership(componentOwner == 1, componentExtract == 1);
@@ -1088,8 +1088,8 @@ void ModelViewer::Startup( void )
                 break;
             }
 
-    // 골격 파괴 시연은 대상 캐릭터 전신이 보이도록 시작 시점을 한 번만 고정한다.
-    if (m_SkeletalBreakDemo == 1 || m_SkeletalBreakDemo == 2)
+    // 골격 파괴 시연은 대상 캐릭터 전신이 보이도록 시작 시점을 한 번만 고정하되 Xbot 진단 시점은 덮어쓰지 않는다.
+    if ((m_SkeletalBreakDemo == 1 || m_SkeletalBreakDemo == 2) && !m_SkeletalChecks.Xbot)
         for (const auto& object : m_Scene.GetObjects())
             if (object->GetName() == (m_SkeletalBreakDemo == 1 ? "Xbot" : "CesiumMan") && object->GetModelInstance())
             {
@@ -1100,8 +1100,9 @@ void ModelViewer::Startup( void )
                 const Vector3 center = object->GetTransform().ToAffine() * sphere.GetCenter();
                 const float radius = float(sphere.GetRadius()) * maxScale;
 
-                // 중심에서 약간 위·옆·앞으로 물러나 전신을 담고 이후 자동 이동은 하지 않는다.
-                m_Camera.SetEyeAtUp(center + Vector3(0.6f * radius, 0.35f * radius, 2.4f * radius), center, Vector3(kYUnitVector));
+                // 반지름이 유효할 때만 중심에서 위·옆·앞으로 물러나 전신을 담고 이후 자동 이동은 하지 않는다.
+                if (radius > 0.0f)
+                    m_Camera.SetEyeAtUp(center + Vector3(0.6f * radius, 0.35f * radius, 2.4f * radius), center, Vector3(kYUnitVector));
                 break;
             }
 

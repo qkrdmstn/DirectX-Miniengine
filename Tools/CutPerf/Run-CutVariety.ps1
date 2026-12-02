@@ -6,7 +6,7 @@ param(
     [string]$WorkDir = (Join-Path $PSScriptRoot '..\..\MiniEngine\ModelViewer'),
     [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$OutDir,
     [ValidateRange(1, 2147483)][int]$TimeoutSec = 300,
-    # ModelViewer에 덧붙일 인수이다. -ExtraArgs '-ma-comp-extract','1' 또는 -ExtraArgs "-ma-comp-extract 1"처럼 쓴다.
+    # ModelViewer에 덧붙일 인수이다. -ExtraArgs '-ma-comp-extract','0' 또는 -ExtraArgs "-ma-comp-extract 0"처럼 쓴다. 기본값은 켜짐이며 끄려면 명시한 0이 필요하다.
     [string[]]$ExtraArgs = @()
 )
 

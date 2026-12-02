@@ -214,7 +214,7 @@ function Get-LastOptionValue([string[]]$Arguments, [string]$Option) {
         }
     }
 
-    # 옵션이 없으면 null을 반환하여 활성 값과 구분한다.
+    # 옵션이 없으면 null을 반환하여 명시한 값과 구분한다.
     return $lastValue
 }
 
@@ -241,9 +241,11 @@ function Get-CaseClass([hashtable]$Case, [hashtable]$Run, [hashtable]$Log) {
     $final = @($Log.stats.Values)[-1]
     if ($Case.inject -eq 1 -and -not ($final.attempt -eq '1' -and $final.outcome -eq 'rejected' -and $final.reason -match 'Missing')) { return 'FAIL' }
     if ($Case.inject -eq 2) {
-        # owner와 extract가 모두 켜진 CesiumMan 10은 Xbot과 같은 재시도 게시를 기대한다.
-        $ownerEffective = (Get-LastOptionValue $ExtraArgs '-ma-comp-owner') -eq '1' -and
-            (Get-LastOptionValue $ExtraArgs '-ma-comp-extract') -eq '1'
+        # owner와 extract가 모두 켜진 CesiumMan 10은 Xbot과 같은 재시도 게시를 기대하며 옵션이 없으면 기본값 1이다.
+        $ownerValue = Get-LastOptionValue $ExtraArgs '-ma-comp-owner'
+        $extractValue = Get-LastOptionValue $ExtraArgs '-ma-comp-extract'
+        $ownerEffective = ($null -eq $ownerValue -or $ownerValue -eq '1') -and
+            ($null -eq $extractValue -or $extractValue -eq '1')
         if ($Case.model -eq 'CesiumMan' -and -not $ownerEffective) {
             if (-not ($final.attempt -eq '1' -and $final.outcome -eq 'rejected' -and $final.reason -match '^uncapped [1-9][0-9]*$')) { return 'FAIL' }
         } elseif (-not ($final.attempt -eq '1' -and $final.outcome -eq 'published')) { return 'FAIL' }

@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CA-4b 완료(anchor 분류 진단, base `94e11564`, 2026-12-01); CA-4c 완료(CutAnyDirectionOwnership.md, 2f793d00, 2026-12-01); CA-4a·CA-6a·CA-3a2b 완료, 근거는 Evidence 참조
+﻿상태: 진행 중 — CA-4b 완료(anchor 분류 진단, base `94e11564`, 2026-12-01); CA-4c 완료(CutAnyDirectionOwnership.md, 2f793d00, 2026-12-01); CA-4a·CA-6a·CA-3a2b 완료, 근거는 Evidence 참조; CA-7b 기본값 전환(2026-12-02, 검증 중)
 
 # 어떤 방향의 절단도 게시하기 (CA)
 
@@ -130,6 +130,22 @@
 | CA-6 | 남은 cap 실패 보정, 잔존 uncapped는 D6 사용자 결정 |
 | CA-7a | Static 대조 runner: 요청 순간 posed 전체 메시를 Static으로 굽기 → 같은 평면 목록을 `RequestAll`로 순차 제출 → 연결 성분 수로 정규화해 "Static 게시 => skeletal 게시" 비교; cap-loop·uncapped·failed-ear는 보조 |
 | CA-7b | 시험 세트 3종·기존 회귀 재실행·문서·기본값 확인, Static 대비 차이는 해당 단계 결함으로 추적 |
+
+## CA-7b 기본값 전환 (2026-12-02)
+
+옵션 없이 실행하면 어떤 방향 절단 경로를 쓴다. 아래 다섯 옵션의 기본값이 1이며 명시한 값 0으로 각각 끈다. 검증 중이다.
+
+| 옵션 | 기본 | 끄는 법 |
+| --- | --- | --- |
+| `-cap-loop-local-cross` | 1 | `-cap-loop-local-cross 0` |
+| `-ma-comp-owner` | 1 | `-ma-comp-owner 0` |
+| `-ma-comp-extract` | 1 | `-ma-comp-extract 0` |
+| `-ma-indep` | 1 | `-ma-indep 0` (owner·extract가 유효할 때만 효과) |
+| `-ma-nested` | 1 | `-ma-nested 0` (owner·extract가 유효할 때만 효과) |
+
+- "무시됨" 진단(`MAOWN`·`MAINDEP`·`MANEST ignored`)은 사용자가 해당 옵션에 명시한 값 1을 주었는데 owner가 꺼져 무시될 때만 남긴다.
+- 전체를 예전 동작으로 되돌리려면 위 다섯 옵션에 모두 0을 준다.
+- Run-CutAnywhere.ps1의 CesiumMan 주입 2 기대값은 `-ma-comp-owner`·`-ma-comp-extract`가 없으면 켜짐으로 판단한다.
 
 ## CA-1·CA-2 구현 근거
 

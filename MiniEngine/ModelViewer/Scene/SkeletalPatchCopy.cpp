@@ -7872,15 +7872,15 @@ namespace Viewer
         g_MALoopDiagnostics = enabled;
     }
 
-    // 성분 추출과 owner가 유효할 때만 nested·독립 계획 옵션을 켜고 무시한 조합은 한 번 알린다.
+    // 성분 추출과 owner가 유효할 때만 nested·독립 계획을 기본으로 켜며, 명시한 값 1이 무시된 조합만 한 번 알린다.
     void SkeletalPatchCopy::EnableComponentOwnership(bool enabled, bool componentExtract)
     {
         // 실행 시작의 옵션 파싱에서 유효 여부를 고정한다.
         g_MAComponentOwnership = enabled && componentExtract;
 
-        // 기본값 0인 독립 계획은 유효 owner에만 종속되며 무시 사유는 실행당 한 번 남긴다.
-        uint32_t independent = 0;
-        CommandLineArgs::GetInteger(L"ma-indep", independent);
+        // 기본값 1인 독립 계획은 유효 owner에만 종속되며 명시한 값 1이 무시된 사유는 실행당 한 번 남긴다.
+        uint32_t independent = 1;
+        const bool independentGiven = CommandLineArgs::GetInteger(L"ma-indep", independent);
         g_MAIndependent = independent == 1 && g_MAComponentOwnership;
 
         // 독립 조각 진단 옵션은 독립 계획이 유효할 때만 켠다.
@@ -7890,7 +7890,7 @@ namespace Viewer
         g_MAIndependentChecks = g_MAIndependent && independentChecks == 1;
         g_MAIndependentCollisionFail = g_MAIndependent && collisionFail == 1;
         static bool independentIgnoredLogged = false;
-        if (independent == 1 && !g_MAComponentOwnership && !independentIgnoredLogged)
+        if (independentGiven && independent == 1 && !g_MAComponentOwnership && !independentIgnoredLogged)
         {
             try
             {
@@ -7903,12 +7903,12 @@ namespace Viewer
             }
         }
 
-        // 기본값 0인 중첩 소비는 유효한 성분 소유권 옵션에만 종속된다.
-        uint32_t nested = 0;
-        CommandLineArgs::GetInteger(L"ma-nested", nested);
+        // 기본값 1인 중첩 소비는 유효한 성분 소유권 옵션에만 종속된다.
+        uint32_t nested = 1;
+        const bool nestedGiven = CommandLineArgs::GetInteger(L"ma-nested", nested);
         g_MANested = nested == 1 && g_MAComponentOwnership;
         static bool nestedIgnoredLogged = false;
-        if (nested == 1 && !g_MAComponentOwnership && !nestedIgnoredLogged)
+        if (nestedGiven && nested == 1 && !g_MAComponentOwnership && !nestedIgnoredLogged)
         {
             nestedIgnoredLogged = true;
             WritePatchLogSafely([]()
@@ -7918,9 +7918,11 @@ namespace Viewer
             });
         }
 
-        // 반복 설정에서도 무시 사유는 실행당 한 번만 기록한다.
+        // 반복 설정에서도 무시 사유는 실행당 한 번만 기록하며 owner를 명시한 값 1로 준 경우에만 알린다.
+        uint32_t ownerValue = 1;
+        const bool ownerGiven = CommandLineArgs::GetInteger(L"ma-comp-owner", ownerValue);
         static bool ignoredLogged = false;
-        if (enabled && !componentExtract && !ignoredLogged)
+        if (ownerGiven && ownerValue == 1 && enabled && !componentExtract && !ignoredLogged)
         {
             ignoredLogged = true;
             if (CutPerf::Quiet()) Utility::Print("MAOWN ignored reason=comp-extract-off\n");
@@ -9150,12 +9152,12 @@ namespace Viewer
         m_CompBitCount = 0;
     }
 
-    // -ma-comp-extract 1이고 MA 선택 요청이면 D3 선택 성분의 State 번호 비트를 CPU로 만들어 추출에 쓸지 정한다.
+    // -ma-comp-extract가 꺼지지 않았고(기본 1) MA 선택 요청이면 D3 선택 성분의 State 번호 비트를 CPU로 만들어 추출에 쓸지 정한다.
     // 분석이 무효이거나 추가 삼각형이 없거나 진단 제출이면 사용하지 않아 기존 추출과 같게 둔다.
     void SkeletalPatchJob::BuildComponentMask(const MeshComponent& source, uint64_t triangles, bool influence)
     {
         // 옵션을 읽고 Influence 제출은 대상에서 제외한다.
-        uint32_t option = 0;
+        uint32_t option = 1;
         CommandLineArgs::GetInteger(L"ma-comp-extract", option);
         m_CompOption = option != 0 && !influence;
         m_CompEnabled = false;
