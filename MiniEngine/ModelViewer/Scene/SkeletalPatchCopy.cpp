@@ -8575,6 +8575,30 @@ namespace Viewer
         }
     }
 
+    // 절단 평면 법선을 따라 자식 쪽으로 밀어내는 분리 충격량을 각 break 요청에 채운다.
+    // 크기는 -cut-break-impulse 값 그대로이며 질량으로 나누지 않은 단순 충격량이다.
+    static void ApplyCutBreakImpulse(std::vector<BreakRequest>& requests, const MeshCutting::CutPlaneData& plane,
+        const std::vector<uint32_t>& bodySides)
+    {
+        // 옵션이 없거나 0 이하이거나 body 수가 맞지 않으면 기존 동작을 유지한다.
+        float magnitude = 0.0f;
+        if (!CommandLineArgs::GetFloat(L"cut-break-impulse", magnitude) || !(magnitude > 0.0f)
+            || bodySides.size() != requests.size() + 1)
+            return;
+
+        // 평면 법선과 평면 중심을 월드 좌표로 구한다.
+        const Math::Vector3 normal = Normalize(Math::Vector3(plane.WorldPlane));
+        const Math::Vector3 center = Math::AffineTransform(Invert(plane.WorldToPlane)).GetTranslation();
+
+        // 자식 반평면 번호 0은 +법선, 1은 -법선 쪽이므로 그 방향으로 평면 중심에 충격량을 준다.
+        for (size_t i = 0; i < requests.size(); ++i)
+        {
+            const Math::Vector3 impulse = normal * (bodySides[i + 1] == 0 ? magnitude : -magnitude);
+            requests[i].WorldImpulse = { float(impulse.GetX()), float(impulse.GetY()), float(impulse.GetZ()) };
+            requests[i].WorldPoint = { float(center.GetX()), float(center.GetY()), float(center.GetZ()) };
+        }
+    }
+
     // 계획별 압축 결과를 소비하고 독립 body는 A/B와 같은 다중 게시 경로에서 Static 조각으로 게시한다.
     void SkeletalPatchCopy::FinishCutResult(Scene& scene, const CutResultEntry& result, uint32_t caps, uint32_t uncapped)
     {
@@ -8712,6 +8736,7 @@ namespace Viewer
 
                         // 기본 off인 거절 진단은 마지막 요청의 세대만 틀리게 한다.
                         auto requests = m_MultiBreaks;
+                        ApplyCutBreakImpulse(requests, m_Plane, m_BodySides);
                         uint32_t reject = 0;
                         CommandLineArgs::GetInteger(L"skeletal-multi-reject", reject);
                         if (reject && !requests.empty())
