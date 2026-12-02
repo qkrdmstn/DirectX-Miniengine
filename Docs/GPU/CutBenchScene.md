@@ -1,4 +1,4 @@
-﻿상태: 진행 중 — CB-1a dda9bca1, CB-1b 489f729b, CB-2a 72e9ba6a, CB-2b(이 커밋) 완료. 다음 CB-3(패키지·이 PC 측정)
+﻿상태: 완료 — CB-1a dda9bca1, CB-1b 489f729b, CB-2a 72e9ba6a, CB-2b be7caf7d, CB-3a faa78a70, CB-3b(이 커밋: 측정 기록, -Resume, 대기 표시)
 
 # 절단 경로 전체 성능 측정 씬 결정
 
@@ -140,6 +140,63 @@
 - exe 경로를 일부러 틀리게 주면 종료 코드 2이다. 실행 하나를 강제 종료하면 종료 코드 1이 나오고 나머지 결과는 남는다.
 - 패키지를 저장소 밖 폴더에 풀어 git 없이 `-Set quick -N 1`이 끝난다.
 - 이 PC 측정은 `-Set bench -N 10` 표와 해석 3줄 이내로 이 문서 "측정" 절에 남긴다. gpu 비율에는 `island=gpu` 표본 수를 함께 적는다.
+
+### 완료 조건 점검 (2026-12-02)
+- CB-2a 전후 CutAnywhere 비교: 충족(CB-2a 검증).
+- `CUTEND` 한 줄 조건(CesiumMan 10·11 포함): 충족(CB-1a 검증).
+- `-cut-perf-log`가 없을 때 동작 불변, 회귀 8건: 충족(CB-1a·CB-1b 검증).
+- quick N=3 종료 코드 0과 머리줄: 충족(CB-2b 검증).
+- 틀린 exe → 2, 실행 하나 강제 종료 → 1: 충족(CB-2b 검증).
+- 패키지를 저장소 밖에 풀어 git 없이 quick N=1 실행: 충족.
+  - `%TEMP%\CutBenchPkg`에서 PATH의 git을 뺀 채 실행했다.
+  - 종료 코드 0, `BUILD commit=faa78a70 dirty=0`이었다.
+- 이 PC bench N=10 기록: 충족(아래 "측정" 절).
+
+## 측정
+### 이 PC (2026-12-02, `-Set bench -N 10`, %TEMP%\CutBench\bench10)
+- 기기: MX450(umd 32.0.15.9186), i5-1135G7(8 논리), Windows 10.0.19045.
+- 화면: render 1920×1080, VSync 1, 60 Hz.
+- 빌드: `BUILD commit=faa78a70 dirty=0`.
+- 결과: 종료 코드 0, 238회 모두 유효.
+- 다른 프로세스: 이어 잰 34회에서는 다른 ModelViewer·MSBuild가 0회였다.
+  - 재개로 읽은 204회는 첫 실행의 관측 값이 결과 파일에 남지 않는다.
+  - 다만 사례 묶음마다 잠금을 잡았으므로 메인 세션 실행과 겹치지 않았다.
+- 진행: 메인 세션 CA-7b 검증에 GPU를 양보하려고 Xbot-02 묶음 뒤 멈췄다(10:21~10:28). 이후 `-Resume`으로 Xbot-03만 이어 쟀다.
+- 아래 표는 total_ms이다. GPU 타이머는 끈 측정이고, warm-up을 뺀 n=10이다.
+- gpu-label 열은 모든 표본이 `gpu-fallback(owner-cpu-classify)`이다. `island=gpu` 표본은 0개라 gpu-only 비율은 없다.
+
+| 사례 | cpu-island p50 / p95 | gpu-label p50 / p95 | gpu/cpu (n, island=gpu) | frames p50 |
+| --- | --- | --- | --- | --- |
+| CesiumMan-01 both-thighs | 91.9 / 112.0 | 106.2 / 134.8 | 1.16 (10, 0) | 3 |
+| CesiumMan-02 waist | 85.3 / 99.0 | 104.7 / 128.9 | 1.23 (10, 0) | 3 |
+| CesiumMan-03 spine-arms | 90.0 / 145.9 | 102.8 / 129.6 | 1.14 (10, 0) | 3 |
+| CesiumMan-05 knee | 85.7 / 119.6 | 96.9 / 122.5 | 1.13 (10, 0) | 3 |
+| Xbot-01 both-thighs | 172.5 / 216.1 | 188.4 / 305.1 | 1.09 (10, 0) | 3 / 4 |
+| Xbot-02 waist | 166.5 / 823.6 | 190.6 / 528.1 | 1.15 (10, 0) | 3 |
+| Xbot-03 spine-arms | 132.5 / 162.3 | 165.2 / 230.4 | 1.25 (10, 0) | 3 |
+
+해석:
+- GPU 셰이더 시간의 합은 1 ms 미만이다. 총지연은 메인 스레드 CPU 처리와 프레임 경계에서 결과를 회수하는 3번의 대기가 정한다.
+  - CPU 처리: `Submit`, `ClassifyCutBodies`, `BuildPatchSkinVertices`와 그 동기 업로드 대기.
+  - CesiumMan-01을 GPU 타이머 켠 측정으로 나누면 CPU 약 85 ms, 대기 약 20 ms이다.
+- gpu-label이 1.09~1.25배 느린 것은 GPU 섬 라벨을 추가로 만드는 비용 때문이다(Extract 0.06→0.3~1.2 ms와 그 회수). 분류는 owner 경로라 여전히 CPU에서 한다.
+- Xbot이 CesiumMan의 1.5~2배인 이유는 정점 수에 비례하는 CPU 작업이다. Xbot-02의 p95 824 ms는 단발 지연이다.
+  - 계측 오버헤드(g1−g0 p50)는 -2~130 ms로 흔들려 신뢰하기 어렵다.
+
+### 다른 PC 참고 (2026-12-02, `-Set quick -N 1`)
+- 기기: RTX 5060 Ti, Ultra 9 285K, Windows 10.0.26200, 59 Hz VSync.
+- total p50:
+  - CesiumMan-01: cpu-island 82.7 ms, gpu-label 88.3 ms
+  - CesiumMan-02: cpu-island 80.5 ms, gpu-label 79.1 ms
+  - Xbot-01: cpu-island 89.4 ms, gpu-label 91.9 ms
+  - 셋 다 4프레임이다.
+- 그 PC의 머리줄은 `BUILD commit=unknown`이었다. 빌드 전 단계가 git을 읽지 못한 것이다. bench N=10 결과는 아직 받지 않았다.
+
+### 운영 메모
+- `-Resume`: 같은 `-OutDir`에 CUTEND가 든 raw 로그가 있으면 다시 실행하지 않고 읽는다. 묶음 사이에 멈춘 측정을 이어 갈 때 쓴다.
+- 기다리는 동안 이유를 30초마다 출력한다(`waiting: ...`).
+  - 다른 PC에서 쉬고 있는 `/nodeReuse` MSBuild가 1초 사이 CPU를 조금 써서 무한 대기한 일이 있었다.
+  - 그래서 CPU 증가가 0.1 s를 넘는 MSBuild만 활성으로 센다.
 
 ## CB-1a 검증 (2026-12-01, %TEMP%\CB1a-Verify)
 - Release 빌드 PASS, 회귀 8/8 PASS.

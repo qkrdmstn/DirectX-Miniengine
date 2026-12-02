@@ -10,7 +10,8 @@ param(
     [string]$ExtraArgs = '',
     [int]$TimeoutSec = 120,
     [int]$ExitFrames = 360,
-    [int]$LockTimeoutSec = 3600
+    [int]$LockTimeoutSec = 3600,
+    [switch]$Resume
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,7 +88,7 @@ function New-RunArguments([hashtable]$Case, [hashtable]$Variant, [int]$Gpu, [str
     return $list
 }
 
-# 다른 세션의 ModelViewer와 1초간 CPU를 쓴 MSBuild(유휴 재사용 노드 제외) 수를 센다(자기 자식 PID는 제외).
+# 다른 세션의 ModelViewer와 1초간 CPU를 0.1초 넘게 쓴 MSBuild(유휴 재사용 노드 제외) 수를 센다(자기 자식 PID는 제외).
 function Get-OtherCount([int]$OwnPid = 0) {
     # ModelViewer는 자기 자식을 뺀 개수를 센다.
     $mv = @(Get-Process -Name ModelViewer -ErrorAction SilentlyContinue | Where-Object { $_.Id -ne $OwnPid }).Count
@@ -96,7 +97,11 @@ function Get-OtherCount([int]$OwnPid = 0) {
     $a = @{}
     Get-Process -Name MSBuild -ErrorAction SilentlyContinue | ForEach-Object { $a[$_.Id] = $_.CPU }
     Start-Sleep -Milliseconds 1000
-    $busy = @(Get-Process -Name MSBuild -ErrorAction SilentlyContinue | Where-Object { $a.ContainsKey($_.Id) -and $_.CPU -gt $a[$_.Id] }).Count
+    $busy = @(Get-Process -Name MSBuild -ErrorAction SilentlyContinue | Where-Object { $a.ContainsKey($_.Id) -and ($_.CPU - $a[$_.Id]) -gt 0.1 }).Count
+
+    # 대기 안내 메시지용으로 두 개수를 따로 보관한다.
+    $script:otherMv = $mv
+    $script:otherBusy = $busy
     return $mv + $busy
 }
 
@@ -121,6 +126,7 @@ function Enter-BenchLock {
     $token = [guid]::NewGuid().ToString('N')
     $warned = $false
     $wait = [Diagnostics.Stopwatch]::StartNew()
+    $lastNotice = -30.0
 
     while ($true) {
         if (Test-Path -LiteralPath $lock) {
@@ -172,6 +178,16 @@ function Enter-BenchLock {
             }
             Write-Host 'exit code 2'
             exit 2
+        }
+
+        # 대기 이유를 처음 한 번, 이후 30초마다 알린다.
+        if (($wait.Elapsed.TotalSeconds - $lastNotice) -ge 30) {
+            $lastNotice = $wait.Elapsed.TotalSeconds
+            if (Test-Path -LiteralPath $lock) {
+                Write-Host "waiting: lock file held by pid=$(Get-LockOwnerPid) ($lock)"
+            } else {
+                Write-Host "waiting: other ModelViewer=$($script:otherMv) busy MSBuild=$($script:otherBusy)"
+            }
         }
 
         # 5초 쉬고 다시 확인한다.
@@ -371,6 +387,7 @@ function Test-Arguments {
     if ($TimeoutSec -lt 1) { $bad += "-TimeoutSec must be >= 1 (got $TimeoutSec)" }
     if ($ExitFrames -lt 1) { $bad += "-ExitFrames must be >= 1 (got $ExitFrames)" }
     if ($LockTimeoutSec -lt 1) { $bad += "-LockTimeoutSec must be >= 1 (got $LockTimeoutSec)" }
+    if ($Resume -and -not $OutDir) { $bad += '-Resume requires -OutDir' }
 
     # 오류가 있으면 모두 출력하고 종료한다.
     if ($bad.Count) {
@@ -431,6 +448,18 @@ function Resolve-Paths {
     }
 }
 
+# 원시 로그가 이미 있고 CUTEND 줄이 있으면 재개 시 다시 실행하지 않아도 되는 표본이다.
+function Test-ResumableRaw([string]$Path) {
+    # 파일이 없으면 다시 실행해야 한다.
+    if (-not (Test-Path -LiteralPath $Path)) { return $false }
+
+    # CUTEND 줄이 하나라도 있으면 끝까지 기록된 로그로 본다.
+    foreach ($line in [IO.File]::ReadLines($Path)) {
+        if ($line -match '\bCUTEND\b') { return $true }
+    }
+    return $false
+}
+
 # 실행하지 못한 표본을 무효 기록으로 만든다(예기치 않은 스크립트 오류용).
 function New-ErrorRecord([hashtable]$Case, [hashtable]$Variant, [int]$Gpu, [int]$Rep, [string]$File, [string]$Message) {
     # 비어 있는 실행 결과와 판정 칸을 가진 기록을 돌려준다.
@@ -476,7 +505,7 @@ $script:lockWait = 0
 foreach ($case in $cases) {
     # 사례 하나의 실행 묶음 동안 잠금을 잡고 끝나면 반드시 푼다.
     try {
-        Enter-BenchLock
+        $locked = $false
         foreach ($g in 0, 1) {
             $reps = if ($g -eq 0) { $N } else { $GpuN }
             for ($rep = 0; $rep -le $reps; $rep++) {
@@ -488,9 +517,19 @@ foreach ($case in $cases) {
 
                     # 한 표본을 실행하고 로그를 읽어 유효성을 판정한다. 예기치 않은 오류는 무효 기록으로 남기고 계속한다.
                     try {
-                        if (Test-Path -LiteralPath $rawPath) { Remove-Item -LiteralPath $rawPath -Force }
-                        $run = Invoke-Run (New-RunArguments $case $variant $g $rawPath)
-                        $rec = @{ case = $case.id; variant = $variant.name; gpuTimers = $g; rep = $rep; file = $file; run = $run }
+                        # 재개 모드에서 끝난 로그는 실행하지 않고 읽기만 한다. 아니면 첫 실행 전에 잠금을 잡고 옛 로그를 지운다.
+                        $resumed = [bool]($Resume -and (Test-ResumableRaw $rawPath))
+                        if ($resumed) {
+                            $run = @{ exit = 0; timeout = $false; launchError = ''; wall = 0.0; others = 0 }
+                        } else {
+                            if (-not $locked) {
+                                Enter-BenchLock
+                                $locked = $true
+                            }
+                            if (Test-Path -LiteralPath $rawPath) { Remove-Item -LiteralPath $rawPath -Force }
+                            $run = Invoke-Run (New-RunArguments $case $variant $g $rawPath)
+                        }
+                        $rec = @{ case = $case.id; variant = $variant.name; gpuTimers = $g; rep = $rep; file = $file; run = $run; resumed = [int]$resumed }
                         Read-RawLog $rawPath $rec
                         Set-Validity $rec
                     } catch {
@@ -538,6 +577,7 @@ if ($OutDir) { $cmd += " -OutDir '$OutDir'" }
 if ($PSBoundParameters.ContainsKey('ExePath')) { $cmd += " -ExePath '$ExePath'" }
 if ($PSBoundParameters.ContainsKey('WorkDir')) { $cmd += " -WorkDir '$WorkDir'" }
 if ($ExtraArgs) { $cmd += " -ExtraArgs '$ExtraArgs'" }
+if ($Resume) { $cmd += ' -Resume' }
 
 # 머리 부분: 스키마, 날짜, 기기 줄, 인수, 예시 명령, 전원 계획을 쓴다.
 $out = New-Object System.Collections.Generic.List[string]
@@ -550,6 +590,7 @@ if ($header.Count) {
 }
 $out.Add("set=$Set N=$N GpuN=$GpuN ExitFrames=$ExitFrames TimeoutSec=$TimeoutSec ExtraArgs='$ExtraArgs'")
 $out.Add("command: $cmd")
+$out.Add("resumed runs: $(@($recs | Where-Object { $_.resumed -eq 1 }).Count)")
 $out.Add('note: warm-up runs (rep 0) are excluded from statistics, but a failed warm-up still counts as a failure (exit code 1).')
 $out.Add("power plan: $power")
 $out.Add("other ModelViewer/MSBuild observed during runs: $(@($recs | Where-Object { $_.run.others -gt 0 }).Count) of $($recs.Count) runs; lock wait total: $($script:lockWait) s")
@@ -625,7 +666,7 @@ try {
     $csv = $recs | ForEach-Object {
         $e = $_.end
         [pscustomobject][ordered]@{ case = $_.case; variant = $_.variant; gpu_timers = $_.gpuTimers; rep = $_.rep; warmup = [int]($_.rep -eq 0)
-            valid = [int]$_.valid; reason = $_.reason; exit = $_.run.exit; timeout = [int]$_.run.timeout; others = $_.run.others; wall_s = $_.run.wall
+            valid = [int]$_.valid; reason = $_.reason; exit = $_.run.exit; timeout = [int]$_.run.timeout; others = $_.run.others; wall_s = $_.run.wall; resumed = [int]($_.resumed -eq 1)
             total_ms = $e.total_ms; first_ms = $e.first_ms; frames = $e.frames; island = $e.island; fallback_reason = $e.fallback_reason
             log_flushes = $e.log_flushes; camera_moved = $e.camera_moved; file = $_.file }
     }
