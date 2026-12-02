@@ -505,7 +505,8 @@ void glTF::Asset::ProcessBufferViews( json& bufferViews )
     }
 }
 
-void glTF::Asset::ProcessImages( json& images )
+// 이미지 경로를 읽고, GLB 내장 이미지는 모델 옆 파일로 추출해 uri 이미지처럼 경로를 지정한다.
+void glTF::Asset::ProcessImages( json& images, const string& fileStem )
 {
     m_images.resize(images.size());
 
@@ -520,7 +521,52 @@ void glTF::Asset::ProcessImages( json& images )
         }
         else if (thisImage.find("bufferView") != thisImage.end())
         {
-            Utility::Printf("GLB image at buffer view %d with mime type %s\n", thisImage.at("bufferView").get<uint32_t>(), thisImage.at("mimeType").get<string>().c_str());
+            // 내장 이미지가 가리키는 bufferView와 buffer 범위가 올바른지 확인한다.
+            const uint32_t viewIdx = thisImage.at("bufferView").get<uint32_t>();
+            if (viewIdx >= m_bufferViews.size() || m_bufferViews[viewIdx].buffer >= m_buffers.size()
+                || (size_t)m_bufferViews[viewIdx].byteOffset + m_bufferViews[viewIdx].byteLength > m_buffers[m_bufferViews[viewIdx].buffer]->size())
+            {
+                Utility::Printf("Warning: GLB image %u has an invalid buffer view.\n", imageIdx);
+                ++imageIdx;
+                continue;
+            }
+
+            // 내장 이미지의 바이트 범위, 확장자, 추출 파일 이름을 정한다.
+            const glTF::BufferView& view = m_bufferViews[viewIdx];
+            const string mimeType = thisImage.value("mimeType", string("image/jpeg"));
+            const string fileName = fileStem + "_img" + to_string(imageIdx) + (mimeType == "image/png" ? ".png" : ".jpg");
+            const char* bytes = (const char*)m_buffers[view.buffer]->data() + view.byteOffset;
+            const wstring filePath = m_basePath + wstring(fileName.begin(), fileName.end());
+
+            // 같은 내용의 파일이 이미 있는지 확인한다.
+            bool needWrite = true;
+            {
+                ifstream existing(filePath, ios::in | ios::binary | ios::ate);
+                if (existing && (size_t)existing.tellg() == (size_t)view.byteLength)
+                {
+                    vector<char> old((size_t)view.byteLength);
+                    existing.seekg(0);
+                    existing.read(old.data(), old.size());
+                    needWrite = !existing || memcmp(old.data(), bytes, old.size()) != 0;
+                }
+            }
+
+            // 없거나 다르면 새로 쓰고, 실패하면 경고 후 경로를 비워 둔다.
+            if (needWrite)
+            {
+                ofstream out(filePath, ios::out | ios::binary | ios::trunc);
+                out.write(bytes, (streamsize)view.byteLength);
+                out.close();
+                if (out.fail())
+                {
+                    Utility::Printf("Warning: could not write extracted image %s\n", fileName.c_str());
+                    ++imageIdx;
+                    continue;
+                }
+            }
+
+            // 추출한 파일 이름을 uri 이미지와 같은 방식의 상대 경로로 지정한다.
+            m_images[imageIdx++].path = fileName;
         }
         else
         {
@@ -756,6 +802,9 @@ void glTF::Asset::Parse(const std::wstring& filepath)
     // Strip off file name to get root path to other related files
     m_basePath = Utility::GetBasePath(filepath);
 
+    // 내장 이미지 파일 이름에 쓸 모델 파일 이름(확장자 제외)을 구한다.
+    const std::wstring fileStem = Utility::RemoveExtension(Utility::RemoveBasePath(filepath));
+
     // Parse all state
 
     if (root.find("buffers") != root.end())
@@ -765,7 +814,7 @@ void glTF::Asset::Parse(const std::wstring& filepath)
     if (root.find("accessors") != root.end())
         ProcessAccessors(root.at("accessors"));
     if (root.find("images") != root.end())
-        ProcessImages(root.at("images"));
+        ProcessImages(root.at("images"), std::string(fileStem.begin(), fileStem.end()));
     if (root.find("samplers") != root.end())
         ProcessSamplers(root.at("samplers"));
     if (root.find("textures") != root.end())
