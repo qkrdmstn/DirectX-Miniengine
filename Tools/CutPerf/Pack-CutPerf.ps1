@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Packages the Release cut-perf runner and its runtime assets for another Windows PC.
+  Packages the Release cut-perf runners (Run-CutPerf.ps1, Run-CutBench.ps1) and their runtime assets for another Windows PC.
 .PARAMETER OutZip
   Destination zip (default: %TEMP%\CutPerfPackage-<timestamp>.zip).
 #>
@@ -80,7 +80,17 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
         Copy-Item -LiteralPath $file.FullName -Destination $target
     }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Run-CutPerf.ps1') -Destination $stage
+
+    # 실행기 스크립트와 CutBench가 읽는 공통 사례 표를 패키지 루트에 복사한다. 없으면 즉시 실패한다.
+    foreach ($script in 'Run-CutPerf.ps1', 'Run-CutBench.ps1', 'CutCases.ps1') {
+        $source = Join-Path $PSScriptRoot $script
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+            throw "Required runner script missing: $source"
+        }
+        Copy-Item -LiteralPath $source -Destination $stage
+    }
+
+    # 패키지 루트에 들어갈 안내문을 작성한다.
     $readme = @'
 CutPerf 다른 PC 측정 안내
 
@@ -105,6 +115,36 @@ bin\D3D12 폴더는 있을 때만 동봉되며 실행에 필요하지 않습니�
 돌려보낼 파일: OutDir 폴더 전체를 zip으로 압축해 보내주세요.
 CutPerfResult.txt, machine.txt, commands.txt, runs.txt, CSV 및 raw 로그를 모두 포함하세요.
 machine.txt에는 CPU/RAM/GPU/드라이버/OS, 실행 파일 정보와 실제 명령행이 기록됩니다.
+
+[CutBench: 절단 경로 전체 성능 측정]
+Run-CutBench.ps1은 사례 x 변형(cpu-island, gpu-label) x 반복마다 ModelViewer를 순차 실행합니다.
+패키지 루트의 bin\ModelViewer.exe를 자동으로 찾아 실행 파일은 bin\ModelViewer.exe, 작업 폴더는 work를 씁니다.
+
+빠른 확인(사례 약 3개):
+powershell -ExecutionPolicy Bypass -File .\Run-CutBench.ps1 -Set quick -N 1
+
+본 측정:
+powershell -ExecutionPolicy Bypass -File .\Run-CutBench.ps1 -Set bench -N 10
+실행 한 번에 약 12초가 걸립니다. bench N=10은 238회 실행으로 약 50분입니다.
+측정 중 창이 숨겨지며 여러 번 실행되므로 완료까지 기다리세요.
+
+결과: out\<시각>\CutBenchResult.txt, runs.csv, raw\ 폴더가 생깁니다.
+돌려보낼 파일: out 폴더 전체를 zip으로 압축해 보내주세요.
+
+종료 코드:
+0 = 모든 실행 유효
+1 = 일부 실행이 무효(결과 파일은 작성됨)
+2 = 실행 파일 또는 에셋 없음, 또는 잠금 대기 시간 초과
+3 = 인수 오류
+4 = 결과 파일 쓰기 실패
+
+참고:
+gpu-label 변형은 설계상 대부분 island=gpu-fallback(owner-cpu-classify)로 표시됩니다.
+측정 중에는 다른 GPU 작업이나 두 번째 ModelViewer를 실행하지 말고, 노트북은 전원을 연결하세요.
+
+실행 파일만 직접 쓰는 방법(work 폴더에서 실행):
+..\bin\ModelViewer.exe <사례 인수> -cut-perf-log out.txt -cut-perf-quiet 1
+MACHINE/DISPLAY/BUILD/CUTEND 줄이 out.txt에 기록됩니다.
 '@
     [IO.File]::WriteAllText((Join-Path $stage 'README-CutPerf.txt'), $readme, [Text.UTF8Encoding]::new($true))
 
