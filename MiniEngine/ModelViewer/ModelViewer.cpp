@@ -315,6 +315,10 @@ namespace
         CommandLineArgs::Set(L"ma-plane-list", found->PlaneList);
         if (!CommandLineArgs::GetString(L"skeletal-break-demo-delay", ignored))
             CommandLineArgs::Set(L"skeletal-break-demo-delay", L"2");
+
+        // 분리 충격량은 사용자가 지정하지 않았을 때만 기본값으로 채운다.
+        if (!CommandLineArgs::GetString(L"cut-break-impulse", ignored))
+            CommandLineArgs::Set(L"cut-break-impulse", L"1.5");
     }
 }
 
