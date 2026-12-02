@@ -1558,6 +1558,8 @@ void ModelViewer::Update( float deltaT )
     const int scenarioRunState = m_CutScenario.WantedRunState(m_Physics, m_CutOwner, m_CutMesh);
     if (scenarioRunState >= 0) g_PhysicsRunning = scenarioRunState != 0;
     if (!m_SkeletalPatchBreakChecks) m_Physics.SetSimulationRunning(g_PhysicsRunning);
+    // SP7b 일시정지 검사 경로가 아닐 때만 pause 중에도 절단의 break를 적용한다.
+    m_Physics.SetFlushBreaksWhilePaused(!m_SkeletalPatchBreakChecks);
 
     // H 키와 디버그 UI는 같은 충돌 표시 플래그를 토글한다.
     if (GameInput::IsFirstPressed(GameInput::kKey_h)) g_ShowCollision = !bool(g_ShowCollision);

@@ -54,6 +54,8 @@ namespace Viewer
         void SetSimulationRunning(bool running);
         // 프레임 경계에서 body 정리·최대 네 고정 step·pose 반영을 수행한다.
         unsigned AdvanceSimulation(double deltaSeconds);
+        // 켜면 pause 프레임에서도 대기 break를 시간 진행 없이 적용한다. 대화형 뷰어만 켠다.
+        void SetFlushBreaksWhilePaused(bool enabled) { m_FlushBreaksWhilePaused = enabled; }
         // 공통 simulation 진행과 렌더 프레임의 GPU 준비를 함께 조율한다.
         unsigned UpdateFrame(GraphicsContext& context, double deltaSeconds, float animationSeconds);
         // 다음 fixed step에서 처리하며 keepResult인 요청만 결과를 소비할 때까지 보관한다.
@@ -168,8 +170,11 @@ namespace Viewer
         std::map<uint64_t, std::vector<BreakStatus>> m_BreakResults;
         uint64_t m_NextBreakRequest = 1;
         QueuedBreakDiagnostics m_QueuedBreakDiagnostics;
+        bool m_FlushBreaksWhilePaused = false;
         // fixed step의 목표 갱신 뒤 대기 batch를 하나씩 처리한다.
         void ProcessQueuedBreaks();
+        // 실행 상태와 무관하게 대기 batch를 적용한다.
+        void ApplyQueuedBreaks();
         friend class QueuedBreakChecks;
         friend class CutTransaction;
         friend class EditApplyChecks;

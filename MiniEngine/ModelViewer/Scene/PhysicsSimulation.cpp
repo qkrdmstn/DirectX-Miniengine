@@ -302,12 +302,18 @@ namespace Viewer
         return true;
     }
 
-    // 대기 batch를 처리하고 기존 요청별 로그와 진단 계수를 보존한다.
+    // 실행 중에만 대기 batch를 적용하고 pause 중에는 다음 실행까지 그대로 보관한다.
     void PhysicsSystem::ProcessQueuedBreaks()
     {
         // pause 중에는 batch 전체를 다음 실행까지 그대로 보관한다.
         if (!m_Running) return;
+        ApplyQueuedBreaks();
+    }
 
+    // 대기 batch를 처리하고 기존 요청별 로그와 진단 계수를 보존한다.
+    void PhysicsSystem::ApplyQueuedBreaks()
+    {
+        // 요청별로 break를 적용하고 결과를 기록한다.
         for (const auto& pending : m_PendingBreaks)
         {
             // 실제 반환값으로 처리 수와 NotFound 수를 함께 기록한다.
@@ -485,6 +491,10 @@ namespace Viewer
             ApplyBodyPoses();
             FinalizeSimulationPoses();
         }
+
+        // 대화형 pause에서는 시간 진행 없이 대기 break만 적용해 절단이 게시되게 한다.
+        if (steps == 0 && !m_Running && m_FlushBreaksWhilePaused && m_SimulationEnabled && !m_PendingBreaks.empty())
+            ApplyQueuedBreaks();
 
         // 처음 생성된 모델만 dt=0으로 준비하며 기존 zero-step pose와 animation 시간은 보존한다.
         if (m_SimulationEnabled && steps == 0)
