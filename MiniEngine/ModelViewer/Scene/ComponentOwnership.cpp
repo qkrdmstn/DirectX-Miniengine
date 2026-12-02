@@ -62,7 +62,7 @@ TriangleCounts CountTriangles(const std::vector<uint32_t>& comp, uint32_t compon
     return counts;
 }
 
-// 전체 성분의 joint별 home을 구하고 미귀속 패치 후보만 기존 A/B로 돌려보낸다.
+// 전체 성분의 joint별 home을 구해 패치 후보를 기존 A/B로 돌려보내고 비-home 후보는 지배 joint의 home 소속에 합류시킨다.
 static bool ApplyHomes(const Input& in, const std::vector<uint32_t>& bodyP, Result& result)
 {
     // 성분 번호 순회와 엄격한 면적 비교로 home 동점은 낮은 성분에 둔다.
@@ -91,6 +91,7 @@ static bool ApplyHomes(const Input& in, const std::vector<uint32_t>& bodyP, Resu
     // joint에서 위로 처음 만나는 자식 root가 가장 깊은 B이며 없으면 A이다.
     std::vector<std::map<uint32_t, double>> votes(in.Area.size());
     std::vector<std::vector<uint32_t>> joints(in.Area.size());
+    std::map<uint32_t, uint32_t> jointOwner;
     for (const auto& home : homes)
     {
         uint32_t owner = 0, node = home.first;
@@ -101,12 +102,15 @@ static bool ApplyHomes(const Input& in, const std::vector<uint32_t>& bodyP, Resu
             if (!owner && body != childBodies.end()) owner = body->second;
             node = in.Parents[node];
         }
+        jointOwner[home.first] = owner;
         votes[home.second.first][owner] += home.second.second;
         joints[home.second.first].push_back(home.first);
     }
 
     // loop 소유 성분은 건드리지 않고 home 없는 패치 후보에만 독립 임계를 남긴다.
     std::vector<uint32_t> remaining;
+    std::vector<bool> candidate(in.Area.size(), false), assigned(in.Area.size(), false);
+    for (uint32_t comp : result.IndepAsA) candidate[comp] = true;
     for (uint32_t comp : result.IndepAsA)
     {
         if (!in.PatchTriangleCounts[comp] || (joints[comp].empty() && !in.RootAnchorComps.count(comp)))
@@ -124,9 +128,34 @@ static bool ApplyHomes(const Input& in, const std::vector<uint32_t>& bodyP, Resu
             }
         if (in.RootAnchorComps.count(comp)) owner = 0;
         result.ComponentBody[comp] = owner;
+        assigned[comp] = true;
         result.HomeJoints.emplace(comp, std::move(joints[comp]));
     }
-    result.IndepAsA.swap(remaining);
+
+    // 비-home 후보는 가장 넓게 지배한 joint의 home과 같은 body에 합류하고 지배 joint가 없으면 독립으로 남긴다.
+    std::vector<uint32_t> independent;
+    for (uint32_t comp : remaining)
+    {
+        // 패치 없는 성분은 합류시키지 않고 지배 면적 동점은 낮은 joint가 이긴다.
+        uint32_t joint = UINT32_MAX;
+        double area = 0;
+        if (in.PatchTriangleCounts[comp])
+            for (const auto& dominated : in.DominatedArea[comp])
+                if (dominated.second > area) { joint = dominated.first; area = dominated.second; }
+        if (joint == UINT32_MAX)
+        {
+            independent.push_back(comp);
+            continue;
+        }
+
+        // home 성분이 아직 미귀속이면 그 joint의 B 소속 규칙을 직접 적용한다.
+        const uint32_t homeComp = homes.at(joint).first;
+        const uint32_t body = candidate[homeComp] && !assigned[homeComp]
+            ? jointOwner.at(joint) : result.ComponentBody[homeComp];
+        result.ComponentBody[comp] = body;
+        result.Joined.emplace(comp, std::array<uint32_t, 3>{ joint, homeComp, body });
+    }
+    result.IndepAsA.swap(independent);
     return true;
 }
 

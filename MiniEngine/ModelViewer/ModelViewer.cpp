@@ -1088,6 +1088,23 @@ void ModelViewer::Startup( void )
                 break;
             }
 
+    // 골격 파괴 시연은 대상 캐릭터 전신이 보이도록 시작 시점을 한 번만 고정한다.
+    if (m_SkeletalBreakDemo == 1 || m_SkeletalBreakDemo == 2)
+        for (const auto& object : m_Scene.GetObjects())
+            if (object->GetName() == (m_SkeletalBreakDemo == 1 ? "Xbot" : "CesiumMan") && object->GetModelInstance())
+            {
+                // 월드 경계구 중심과 비균일 스케일 중 최대값을 반영한 반지름을 구한다.
+                const auto& sphere = object->GetModelInstance()->GetModel()->m_BoundingSphere;
+                const Vector3 scale = object->GetTransform().GetScale();
+                const float maxScale = std::max(float(scale.GetX()), std::max(float(scale.GetY()), float(scale.GetZ())));
+                const Vector3 center = object->GetTransform().ToAffine() * sphere.GetCenter();
+                const float radius = float(sphere.GetRadius()) * maxScale;
+
+                // 중심에서 약간 위·옆·앞으로 물러나 전신을 담고 이후 자동 이동은 하지 않는다.
+                m_Camera.SetEyeAtUp(center + Vector3(0.6f * radius, 0.35f * radius, 2.4f * radius), center, Vector3(kYUnitVector));
+                break;
+            }
+
     // 확정된 시작 시점으로 이동 제어기를 초기화한다.
     m_Camera.SetZRange(0.1f, 1000.0f);
     auto controller = std::make_unique<FlyingFPSCamera>(m_Camera, Vector3(kYUnitVector));

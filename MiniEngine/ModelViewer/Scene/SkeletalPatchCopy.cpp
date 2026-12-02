@@ -7155,6 +7155,14 @@ namespace Viewer
                     independent += (independent.empty() ? "" : ",") + std::to_string(body[0]);
                 PatchLog("MAOWN home comps=[%s] indep=[%s]\n", homes.c_str(), independent.c_str());
 
+                // home 소속에 합류한 비-home 후보를 comp:joint:homeComp:body 형식으로 기록한다.
+                std::string joined;
+                for (const auto& join : plan.Joined)
+                    joined += (joined.empty() ? "" : ",") + std::to_string(join.first) + ":"
+                        + std::to_string(join.second[0]) + ":" + std::to_string(join.second[1])
+                        + ":" + std::to_string(join.second[2]);
+                PatchLog("MAOWN joined=[%s]\n", joined.c_str());
+
                 // 독립으로 남은 성분마다 가장 넓게 지배하는 joint와 그 joint의 home 성분을 비교해 home 미검출 원인을 남긴다.
                 for (const auto& body : plan.IndependentBodies)
                 {

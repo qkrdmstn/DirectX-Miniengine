@@ -51,6 +51,7 @@ struct Result
     std::map<uint32_t, uint32_t> NestedToDedup; // nested P -> 가장 가까운 dedup 조상 P
     std::vector<std::array<uint32_t, 2>> IndependentBodies; // 성분 번호, A/B 뒤의 예정 body 번호
     std::vector<uint32_t> MergedSmall; // 패치 노드는 있지만 임계 미만이어서 A에 남길 성분
+    std::map<uint32_t, std::array<uint32_t, 3>> Joined; // 합류한 비-home 후보 -> {지배 joint, home 성분, body}
     std::map<uint32_t, std::vector<uint32_t>> HomeJoints; // 재귀속 후보별 home joint이며 root 강제 A는 빈 목록도 가능하다.
 };
 struct TriangleCounts

@@ -415,7 +415,8 @@ static void CheckHomeRule()
     Check(r.HomeJoints.at(3) == std::vector<uint32_t>{ 1 });
     Check(r.HomeJoints.at(4) == std::vector<uint32_t>{ 4 });
     Check(r.HomeJoints.at(6) == std::vector<uint32_t>{ 5 });
-    Check((r.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 5, 2 }, { 7, 3 } }));
+    Check(r.IndependentBodies.empty());
+    Check((r.Joined.at(5) == std::array<uint32_t, 3>{ 1, 3, 0 }) && r.Joined.at(7)[1] == 0);
     Check(r.NodeBody[4] == 1 && r.LoopBody.at(20)[1] == 1);
     in.DominatedArea[5][4] = 9;
     Check(ComponentOwnership::Build(in).HomeJoints.at(4) == std::vector<uint32_t>{ 4 });
@@ -425,7 +426,17 @@ static void CheckHomeRule()
     r = ComponentOwnership::Build(in);
     Check(r.Valid && r.ComponentBody[1] == 1 && r.ComponentBody[2] == 2 && r.ComponentBody[4] == 2);
     Check(r.ComponentBody[6] == 0 && !r.HomeJoints.count(1));
-    Check((r.IndependentBodies == std::vector<std::array<uint32_t, 2>>{ { 5, 3 }, { 7, 4 } }));
+    Check(r.IndependentBodies.empty() && r.ComponentBody[5] == 2 && r.ComponentBody[7] == 0);
+
+    // 비-home 후보는 가장 넓게 지배한 joint의 home이 속한 B에 합류한다.
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[5] == 2 && (r.Joined.at(5) == std::array<uint32_t, 3>{ 4, 4, 2 }));
+
+    // home 성분이 미귀속이면 joint의 B 소속 규칙을 직접 적용한다.
+    in.PatchTriangleCounts[4] = 0;
+    r = ComponentOwnership::Build(in);
+    Check(r.Valid && r.ComponentBody[4] == 0 && r.ComponentBody[5] == 2 && r.Joined.at(5)[1] == 4);
+    in.PatchTriangleCounts[4] = 16;
 
     // owner 면적 합계의 동점은 낮은 body이며 home 아닌 joint의 면적은 투표하지 않는다.
     in.DominatedArea[3][2] = 10;
@@ -447,7 +458,12 @@ static void CheckHomeRule()
     in.DominatedArea[6].clear();
     r = ComponentOwnership::Build(in);
     Check(r.Valid && !r.HomeJoints.count(3) && r.HomeJoints.at(6).empty());
-    Check(r.IndependentBodies.front()[0] == 3 && r.ComponentBody[6] == 0);
+    Check(r.IndependentBodies.empty() && r.Joined.at(3)[1] == 0 && r.ComponentBody[6] == 0);
+
+    // 지배 joint가 없는 후보만 독립으로 남고 임계 미만이면 A에 병합된다.
+    in.DominatedArea[3].clear();
+    r = ComponentOwnership::Build(in);
+    Check(r.IndependentBodies.size() == 1 && r.IndependentBodies.front()[0] == 3 && !r.Joined.count(3));
     in.PatchTriangleCounts[3] = 15;
     Check(ComponentOwnership::Build(in).MergedSmall == std::vector<uint32_t>{ 3 });
 
