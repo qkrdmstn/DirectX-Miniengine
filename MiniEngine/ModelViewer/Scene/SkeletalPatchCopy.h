@@ -122,6 +122,10 @@ namespace Viewer
         uint32_t m_IslandK = 32;
         bool m_IslandGpu = false;
         bool m_IslandDispatchLimited = false;
+        const char* m_IslandPath = "cpu"; // 이번 요청의 실제 섬 판정 경로(cpu, gpu, gpu-fallback)이다.
+        const char* m_IslandReason = "none"; // gpu-fallback일 때의 사유이며 정적 문자열만 가리킨다.
+        // GPU 섬 판정을 요청한 경우에만 CPU 폴백과 그 사유를 기록한다.
+        void MarkIslandFallback(const char* reason);
         ReadbackBuffer m_DistanceReadback, m_CellReadback; // verify 전용
         Math::Vector4 m_DistancePlane;
         bool m_IslandVerify = false;
@@ -449,6 +453,13 @@ namespace Viewer
             std::shared_ptr<const GeometryRevision> Revision;
             PhysicsSystem* Physics = nullptr;
             double StartedMs = 0, FirstMs = 0, RetryStartedMs = 0;
+            // 사용자 요청 하나를 가리키는 논리 번호와 CUTEND 계산용 시작값이다. 재시도에서는 유지한다.
+            uint64_t LogicalId = 0, StartFrame = 0, StartFlushes = 0;
+            float StartCamera[7] = {};
+            bool StartCameraValid = false; // 요청 시작 때 카메라 표본이 있었는지 나타낸다.
+            double EndMs = 0; // 비예약 최종 거절 시각이며 MAREJ·MASTAT·CUTEND가 같은 값을 쓴다.
+            uint64_t EndFrame = 0;
+            char FinalReason[160] = {}; // StoreRejectionReason이 마지막으로 저장한 HUD 사유다(따옴표·줄바꿈은 치환).
             bool Logged = false;
             bool ReasonStored = false; // 이번 요청의 최종 거절 사유를 이미 HUD에 저장했는지 나타낸다.
             uint64_t Index = 0, Cut = 0; // quiet가 아닐 때만 갱신하는 요청·물리 cut 번호다.
@@ -464,6 +475,11 @@ namespace Viewer
         void StoreRejectionReason(const char* failure);
         // 실패 종류와 예약 여부 및 각 시도 시간을 기존 파일 로그에 남긴다.
         void LogMultiRetry(const char* failure);
+        // 논리 요청 하나의 최종 결과를 CUTEND 한 줄로 성능 로그에 남긴다.
+        // abortReason이 있으면 outcome=aborted로 기록한다.
+        void LogCutEnd(const char* abortReason = nullptr);
+        // 완료 알림 없이 끝난 최종 거절이 남아 있으면 rejected CUTEND를 한 번 남기고 true를 돌려준다.
+        bool FlushRejectedCutEnd();
         SkeletalPatchJob m_Job;
         PhysicsSystem* m_Physics = nullptr;
         std::shared_ptr<const GeometryRevision> m_SourceRevision;

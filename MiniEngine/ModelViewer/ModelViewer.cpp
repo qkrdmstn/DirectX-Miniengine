@@ -1546,6 +1546,9 @@ void ModelViewer::Update( float deltaT )
     if (!gizmoInput && !m_Gizmo.IsDragging() && GameInput::IsPressed(GameInput::kMouse1))
         m_CameraController->Update(deltaT);
 
+    // 절단 성능 로그가 켜진 경우에만 이번 프레임의 카메라 변환을 읽기 전용으로 복사한다.
+    Viewer::CutPerf::SampleCamera(m_Camera);
+
     // 클릭한 대상과 다음 절단에 사용할 메시 또는 평면을 갱신한다.
     float mouseX, mouseY;
     if (!gizmoInput && GameInput::IsFirstPressed(GameInput::kMouse0) && !GameInput::IsPressed(GameInput::kMouse1) &&

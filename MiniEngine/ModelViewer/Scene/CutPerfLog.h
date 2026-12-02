@@ -15,11 +15,17 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <intrin.h>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 #include <dxgi1_4.h>
 #include <wrl/client.h>
+
+namespace GameCore { extern HWND g_hWnd; }
+namespace Graphics { extern uint32_t g_NativeWidth; extern uint32_t g_NativeHeight; }
 
 namespace Viewer
 {
@@ -29,6 +35,10 @@ namespace Viewer
         inline FILE*& LogFile() { static FILE* file = nullptr; return file; }
         inline std::string& LogBuffer() { static std::string buffer; return buffer; }
 
+        // 버퍼를 파일에 쓴 횟수다. 요청 중 측정 구간에 파일 I/O가 섞였는지 확인하는 데 쓴다.
+        inline uint64_t& FlushCount() { static uint64_t value = 0; return value; }
+
+        // 모인 로그를 파일에 쓰고 실제로 쓴 횟수를 센다.
         inline void Flush()
         {
             auto& buffer = LogBuffer();
@@ -36,6 +46,7 @@ namespace Viewer
             {
                 fwrite(buffer.data(), 1, buffer.size(), LogFile());
                 fflush(LogFile());
+                ++FlushCount();
             }
             buffer.clear();
         }
@@ -117,6 +128,136 @@ namespace Viewer
                 Value(L"cut-perf-only-target", 0), Value(L"cut-perf-focus", 0));
         }
 
+        // 빌드 때 생성된 BuildInfo.h의 커밋 해시와 변경 여부다. CutPerfBuildInfo.cpp 한 곳에서만 정의한다.
+        const char* BuildCommit();
+        bool BuildDirty();
+
+        // 로그 줄의 따옴표 구분이 깨지지 않게 큰따옴표를 작은따옴표로 바꾸고 앞뒤 공백을 지운다.
+        inline std::string Sanitize(std::string text)
+        {
+            // 큰따옴표를 작은따옴표로 바꾼다.
+            for (char& c : text)
+                if (c == '"') c = '\'';
+
+            // 앞뒤 공백과 개행을 지운다.
+            const size_t first = text.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) return std::string();
+            const size_t last = text.find_last_not_of(" \t\r\n");
+            return text.substr(first, last - first + 1);
+        }
+
+        // 와이드 문자열을 로그용 UTF-8 문자열로 바꾼다.
+        inline std::string ToUtf8(const wchar_t* text)
+        {
+            const int size = WideCharToMultiByte(CP_UTF8, 0, text, -1, nullptr, 0, nullptr, nullptr);
+            if (size <= 1) return std::string();
+            std::string result(size_t(size) - 1, '\0');
+            WideCharToMultiByte(CP_UTF8, 0, text, -1, &result[0], size, nullptr, nullptr);
+            return result;
+        }
+
+        // CPUID 브랜드 문자열(0x80000002~4)을 읽는다. 지원하지 않으면 unknown이다.
+        inline std::string CpuBrand()
+        {
+#if defined(_M_X64) || defined(_M_IX86)
+            // 확장 리프가 브랜드 문자열까지 지원하는지 확인한다.
+            int info[4] = {};
+            __cpuid(info, int(0x80000000));
+            if (unsigned(info[0]) < 0x80000004u) return "unknown";
+
+            // 세 리프의 레지스터 값을 이어 붙인다.
+            char brand[49] = {};
+            for (int i = 0; i < 3; ++i)
+            {
+                __cpuid(info, int(0x80000002) + i);
+                memcpy(brand + i * 16, info, 16);
+            }
+            return Sanitize(brand);
+#else
+            return "unknown";
+#endif
+        }
+
+        // ntdll의 RtlGetVersion으로 실제 OS 버전(major.minor.build)을 읽는다.
+        inline std::string OsVersion()
+        {
+            // 호환성 설정에 가려지지 않는 RtlGetVersion을 찾는다.
+            using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+            const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+            const auto getVersion = ntdll ? reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion")) : nullptr;
+            OSVERSIONINFOW version = {};
+            version.dwOSVersionInfoSize = sizeof(version);
+            if (!getVersion || getVersion(&version) != 0) return "unknown";
+
+            // 버전 세 값을 한 문자열로 만든다.
+            char text[64];
+            snprintf(text, sizeof(text), "%lu.%lu.%lu", version.dwMajorVersion, version.dwMinorVersion, version.dwBuildNumber);
+            return text;
+        }
+
+        // 창이 있는 모니터의 현재 주사율(Hz)이다. 알 수 없으면 0이다. GDI가 필요해 CutPerfMachine.cpp에서 정의한다.
+        unsigned RefreshHz();
+
+        // 로그 머리에 기기(MACHINE)·화면(DISPLAY)·빌드(BUILD) 줄을 한 번 남긴다. 장치와 창이 만들어진 뒤 첫 프레임에서 부른다.
+        inline void LogMachine()
+        {
+            if (!Enabled()) return;
+
+            // 렌더에 쓰는 어댑터의 설명, 드라이버 버전, 전용 메모리를 읽는다.
+            std::string gpu = "unknown";
+            unsigned driver[4] = {};
+            bool driverKnown = false;
+            unsigned long long vramMb = 0;
+            Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+            Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
+            if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))
+                && SUCCEEDED(factory->EnumAdapterByLuid(Graphics::g_Device->GetAdapterLuid(), IID_PPV_ARGS(&adapter))))
+            {
+                DXGI_ADAPTER_DESC1 desc = {};
+                adapter->GetDesc1(&desc);
+                gpu = Sanitize(ToUtf8(desc.Description));
+                vramMb = desc.DedicatedVideoMemory >> 20;
+                LARGE_INTEGER umd = {};
+                if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd)))
+                {
+                    driver[0] = HIWORD(umd.HighPart);
+                    driver[1] = LOWORD(umd.HighPart);
+                    driver[2] = HIWORD(umd.LowPart);
+                    driver[3] = LOWORD(umd.LowPart);
+                    driverKnown = true;
+                }
+            }
+            char umdText[64] = "unknown";
+            if (driverKnown) snprintf(umdText, sizeof(umdText), "%u.%u.%u.%u", driver[0], driver[1], driver[2], driver[3]);
+            Log("MACHINE gpu=\"%s\" umd=%s vram_mb=%llu\n", gpu.c_str(), umdText, vramMb);
+
+            // CPU 브랜드와 논리 코어 수, OS 버전을 남긴다.
+            Log("MACHINE cpu=\"%s\" logical=%u\n", CpuBrand().c_str(), std::thread::hardware_concurrency());
+            Log("MACHINE os=%s\n", OsVersion().c_str());
+
+            // 창 클라이언트 크기, 렌더 해상도, 수직 동기화, 주사율을 남긴다. VSync는 시작 옵션(-vsync, 기본 켜짐)과 같은 규칙으로 읽는다.
+            RECT client = {};
+            GetClientRect(GameCore::g_hWnd, &client);
+            const unsigned vsync = Value(L"vsync", 1) != 0 ? 1u : 0u;
+            const unsigned hz = RefreshHz();
+            char refresh[16] = "unknown";
+            if (hz) snprintf(refresh, sizeof(refresh), "%u", hz);
+            Log("DISPLAY client=%ldx%ld render=%ux%u vsync=%u refresh_hz=%s\n", client.right - client.left, client.bottom - client.top,
+                Graphics::g_NativeWidth, Graphics::g_NativeHeight, vsync, refresh);
+
+            // 빌드 구성과 커밋을 남긴다.
+#if defined(_DEBUG)
+            const char* config = "Debug";
+#elif defined(PROFILE)
+            const char* config = "Profile";
+#elif defined(RELEASE)
+            const char* config = "Release";
+#else
+            const char* config = "Unknown";
+#endif
+            Log("BUILD config=%s commit=%s dirty=%d\n", config, BuildCommit(), BuildDirty() ? 1 : 0);
+        }
+
         // 요청 시작 시각·프레임 번호와 요청 번호다. 모든 구간 시각은 이 시작점에서 잰다.
         inline double& RequestMs() { static double value = 0; return value; }
         inline uint64_t& RequestFrame() { static uint64_t value = 0; return value; }
@@ -129,6 +270,44 @@ namespace Viewer
             RequestFrame() = Graphics::GetFrameCount();
             ++RequestId();
             Log("REQUEST id=%u frame=%llu\n", RequestId(), RequestFrame());
+        }
+
+        // 카메라 위치(xyz)와 회전(xyzw)이다. 요청 시작과 종료 값을 비교해 카메라가 움직였는지 판정한다.
+        inline float* CameraPose() { static float value[7] = {}; return value; }
+
+        // 카메라 표본이 한 번이라도 찍혔는지 나타낸다.
+        inline bool& CameraSampled() { static bool value = false; return value; }
+
+        // 카메라 변환을 읽기 전용으로 복사한다. 측정 옵션이 꺼져 있으면 아무것도 하지 않는다.
+        template <class CameraT>
+        inline void SampleCamera(const CameraT& camera)
+        {
+            if (!Enabled()) return;
+
+            // 위치와 회전을 일반 float로 옮겨 보관한다.
+            DirectX::XMFLOAT3 position;
+            DirectX::XMFLOAT4 rotation;
+            DirectX::XMStoreFloat3(&position, camera.GetPosition());
+            DirectX::XMStoreFloat4(&rotation, camera.GetRotation());
+            float* pose = CameraPose();
+            pose[0] = position.x;
+            pose[1] = position.y;
+            pose[2] = position.z;
+            pose[3] = rotation.x;
+            pose[4] = rotation.y;
+            pose[5] = rotation.z;
+            pose[6] = rotation.w;
+            CameraSampled() = true;
+        }
+
+        // 요청 시작 때 복사해 둔 카메라 값과 지금 값이 다른지 돌려준다.
+        inline bool CameraMoved(const float* start)
+        {
+            // 일곱 값 중 하나라도 다르면 움직인 것으로 본다.
+            const float* now = CameraPose();
+            for (int i = 0; i < 7; ++i)
+                if (now[i] != start[i]) return true;
+            return false;
         }
 
         // 요청 이후 경과 ms와 프레임 수로 단계 도달 시각을 남긴다.
@@ -312,7 +491,11 @@ namespace Viewer
                             ++skinPieces;
                         }
                     }
-            if (previousUpdateMs == 0.0) LogEnvironment();
+            if (previousUpdateMs == 0.0)
+            {
+                LogMachine();
+                LogEnvironment();
+            }
             else LogPreviousFrame(nowMs - previousUpdateMs, skinCpu, skinGpu, skinPieces);
             previousUpdateMs = nowMs;
             Poll();

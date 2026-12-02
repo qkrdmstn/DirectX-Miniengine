@@ -2724,6 +2724,9 @@ namespace Viewer
         // 후속 재시도만 문맥과 시간을 이어받고 새 요청은 이전 예약을 버린다.
         if (!m_Retry.Restarting)
         {
+            // 이전 요청의 거절이 아직 CUTEND 없이 남아 있으면 덮어쓰기 전에 내보낸다.
+            FlushRejectedCutEnd();
+
             m_Retry = {};
             m_Retry.Constraints = constraints;
             m_Retry.StartedMs = TopologyNowMs();
@@ -2734,6 +2737,18 @@ namespace Viewer
                 static uint64_t nextIndex = 0;
                 m_Retry.Index = ++nextIndex;
             }
+
+            // CUTEND용 논리 번호는 quiet에서도 올리고 시작 프레임·flush 수·카메라를 복사해 둔다.
+            static uint64_t nextLogicalId = 0;
+            m_Retry.LogicalId = ++nextLogicalId;
+            m_Retry.StartFrame = Graphics::GetFrameCount();
+            m_Retry.StartFlushes = CutPerf::FlushCount();
+            std::memcpy(m_Retry.StartCamera, CutPerf::CameraPose(), sizeof(m_Retry.StartCamera));
+            m_Retry.StartCameraValid = CutPerf::CameraSampled();
+
+            // 섬 판정 경로는 이번 논리 요청의 첫 제출 전까지 CPU로 둔다.
+            m_Job.m_IslandPath = "cpu";
+            m_Job.m_IslandReason = "none";
         }
 
         m_Retry.Restarting = false;
@@ -5043,6 +5058,11 @@ namespace Viewer
         // 명시적 초기화는 소유권 입력과 아직 시작하지 않은 재시도도 취소한다.
         m_Ownership.reset();
         ClearNestedPlan();
+
+        // 이미 최종 거절이 기록된 요청은 rejected로, 아직 끝나지 않은 요청은 aborted로 한 줄 남긴다.
+        if (!FlushRejectedCutEnd() && CutPerf::Enabled() && m_Retry.LogicalId)
+            LogCutEnd("Reset");
+
         m_Retry = {};
         m_IndepFall = {};
 
@@ -5447,6 +5467,11 @@ namespace Viewer
         // 독립 조각 낙하 점검은 예약된 요청에서만 프레임마다 확인한다.
         PollIndependentFall(scene);
 
+        // 준비 단계에서 완료 알림 없이 끝난 최종 거절은 진행 중인 작업이 없을 때 여기서 CUTEND를 남기고 정리한다.
+        if (!m_RequestId && !m_Completed && !m_Retry.Scheduled && !m_Job.IsPending() && !m_CutPending && !m_CutInFlight
+            && FlushRejectedCutEnd())
+            m_Retry = {};
+
         // Missing 정리가 끝난 다음 프레임에 고정 대상과 revision을 확인하고 다시 추출한다.
         if (m_Retry.Scheduled)
         {
@@ -5765,6 +5790,9 @@ namespace Viewer
 
             // 최초 성공도 포함해 최종 결과를 한 번 기록하고 기존 재시도 시간을 재사용한다.
             if (!CutPerf::Quiet() && !m_Retry.Logged) LogMultiRetry(m_Retry.Outcome);
+
+            // 재시도 예약이 없는 논리 요청의 최종 결과를 CUTEND 한 줄로 남긴다.
+            if (CutPerf::Enabled() && !m_Retry.Scheduled && m_Retry.LogicalId) LogCutEnd();
 
             // 완료 반환 전에 요청 전용 상태를 초기화한다.
             m_Completed = false;
@@ -6394,6 +6422,11 @@ namespace Viewer
             // 보정은 섬 전체의 몸체 변경만 허용하고 작은 요청 표로 제한한다.
             auto& job = *m_BodyJob;
             job.GpuClassify = !forceCpu && m_Job.m_ClassifyGpuReady;
+
+            // GPU 표가 준비됐는데 호출자가 CPU 분류를 강제하면 폴백으로 기록한다.
+            if (forceCpu && m_Job.m_ClassifyGpuReady)
+                m_Job.MarkIslandFallback("owner-cpu-classify");
+
             if (job.GpuClassify)
             {
                 const auto& before = m_Job.m_IslandLabels;
@@ -6412,6 +6445,11 @@ namespace Viewer
                         compact &= expected == islands.TriangleSideBody[t][s];
                     }
                 job.GpuClassify = compact && job.OverrideData.size() <= 64;
+
+                // 보정이 GPU 표로 표현되지 않으면 CPU 분류로 폴백한 것으로 기록한다.
+                if (!job.GpuClassify)
+                    m_Job.MarkIslandFallback(compact ? "override-limit" : "non-island-correction");
+
                 if (!job.GpuClassify)
                     Utility::Printf("Island GPU classify fallback reason=%s overrides=%zu\n",
                         compact ? "override-limit" : "non-island-correction", job.OverrideData.size());
@@ -7680,6 +7718,10 @@ namespace Viewer
                         }
                         RejectCutResult(scene, failure);
 
+                        // quiet에서는 LogMultiRetry가 생략되므로 첫 시도 시간을 여기서 직접 저장한다.
+                        if (CutPerf::Quiet() && m_Retry.Scheduled)
+                            m_Retry.FirstMs = TopologyNowMs() - m_Retry.StartedMs;
+
                         // 기존 skin 실패 주입처럼 원본·이력과 요청 정리 결과를 대조한다.
                         if (checkMissing)
                         {
@@ -7985,11 +8027,84 @@ namespace Viewer
         m_LastRejectionReason = failure;
         if (m_Retry.Attempt) m_LastRejectionReason += " (after retry)";
 
+        // quiet에서도 CUTEND가 쓸 수 있도록 최종 사유를 고정 크기 버퍼에 복사한다.
+        std::snprintf(m_Retry.FinalReason, sizeof(m_Retry.FinalReason), "%s", m_LastRejectionReason.c_str());
+
+        // 로그 한 줄을 깨지 않도록 따옴표는 작은따옴표로, 줄바꿈은 공백으로 바꾼다.
+        for (char* c = m_Retry.FinalReason; *c; ++c)
+        {
+            if (*c == '"') *c = '\'';
+            else if (*c == '\n' || *c == '\r') *c = ' ';
+        }
+
+        // 비예약 최종 거절의 종료 시각과 프레임을 한 번만 저장해 MASTAT과 CUTEND가 같은 값을 쓴다.
+        m_Retry.EndMs = TopologyNowMs();
+        m_Retry.EndFrame = Graphics::GetFrameCount();
+
         // 조기 반환하는 거절도 완료 대기 없이 원래 사유로 한 번 기록한다.
         if (!CutPerf::Quiet()) LogMultiRetry(failure);
 
         // HUD에 저장한 최종 문자열을 기존 PatchLog 파일에도 남긴다.
         PatchLog("MAHUD reason=%s\n", m_LastRejectionReason.c_str());
+    }
+
+    // 논리 요청 하나의 최종 결과·시도 수·시간·섬 판정 경로를 CUTEND 한 줄로 남긴다.
+    // quiet에서도 남도록 PatchLog를 쓰지 않고 CutPerf::Log만 사용한다.
+    void SkeletalPatchCopy::LogCutEnd(const char* abortReason)
+    {
+        // 게시 여부와 시도 수를 정한다. 중단 요청은 게시로 보지 않는다.
+        const bool published = !abortReason && std::strcmp(m_Retry.Outcome, "Published") == 0;
+        const unsigned attempts = m_Retry.Attempt + 1;
+
+        // 저장한 거절 종료 시각이 있으면 쓰고 없으면(게시·중단) 지금 시각을 쓴다.
+        const bool hasEnd = m_Retry.EndMs > 0 && !abortReason;
+        const double now = hasEnd ? m_Retry.EndMs : TopologyNowMs();
+        const uint64_t endFrame = hasEnd ? m_Retry.EndFrame : Graphics::GetFrameCount();
+
+        // 요청 시작부터 종료까지와 첫 시도·재시도 시간을 계산한다.
+        const double total = now - m_Retry.StartedMs;
+        const double first = m_Retry.Attempt ? m_Retry.FirstMs : total;
+        const double retry = m_Retry.Attempt ? now - m_Retry.RetryStartedMs : 0.0;
+
+        // 거절 사유가 저장되지 않았으면 결과 종류 문자열로 대신한다.
+        const char* reason = abortReason ? abortReason
+            : published ? "none" : (m_Retry.FinalReason[0] ? m_Retry.FinalReason : m_Retry.Outcome);
+
+        // 요청 중 지난 프레임 수, 로그 flush 수, 카메라 이동 여부를 구한다. 시작 표본이 없으면 -1이다.
+        const uint64_t frames = endFrame - m_Retry.StartFrame;
+        const uint64_t flushes = CutPerf::FlushCount() - m_Retry.StartFlushes;
+        const int cameraMoved = !m_Retry.StartCameraValid ? -1 : CutPerf::CameraMoved(m_Retry.StartCamera) ? 1 : 0;
+
+        // 한 줄로 기록한다.
+        CutPerf::Log("CUTEND req=%llu outcome=%s reason=\"%s\" attempts=%u total_ms=%.3f first_ms=%.3f retry_ms=%.3f "
+            "frames=%llu island=%s fallback_reason=%s log_flushes=%llu camera_moved=%d\n",
+            m_Retry.LogicalId, abortReason ? "aborted" : published ? "published" : "rejected", reason, attempts, total, first, retry,
+            frames, m_Job.m_IslandPath, m_Job.m_IslandReason, flushes, cameraMoved);
+    }
+
+    // 최종 거절이 저장됐지만 완료 알림이 없어 CUTEND가 아직 없는 요청이면 rejected로 한 줄 남긴다.
+    // 남긴 요청은 LogicalId를 0으로 만들어 다시 찍히지 않게 한다.
+    bool SkeletalPatchCopy::FlushRejectedCutEnd()
+    {
+        // 측정이 꺼졌거나 최종 거절이 기록되지 않은 요청은 대상이 아니다.
+        if (!CutPerf::Enabled() || !m_Retry.LogicalId || m_Retry.Scheduled || m_Retry.EndMs <= 0)
+            return false;
+
+        // 저장한 종료 시각·프레임으로 한 번만 기록한다.
+        LogCutEnd();
+        m_Retry.LogicalId = 0;
+        return true;
+    }
+
+    // GPU 섬 판정을 요청한 요청에서만 CPU 폴백으로 바꾸고 사유를 남긴다.
+    void SkeletalPatchJob::MarkIslandFallback(const char* reason)
+    {
+        // GPU를 요청하지 않았다면 처음부터 CPU 경로이므로 바꾸지 않는다.
+        if (!m_ConsumeGpu) return;
+
+        // 같은 요청의 마지막 사유를 덮어쓴다.
+        m_IslandPath = "gpu-fallback";
+        m_IslandReason = reason;
     }
 
     // 실패와 실제 게시 결과의 벽시계 시간 및 재시도 여부를 파일 로그에 기록한다.
@@ -8008,7 +8123,8 @@ namespace Viewer
                     m_Retry.Index, m_Retry.Attempt);
 
             // 최초 실패와 재시도 실패 모두 정리 뒤 이 시각을 끝점으로 삼는다.
-            const double now = TopologyNowMs();
+            // 비예약 최종 거절은 저장한 종료 시각을 그대로 쓴다.
+            const double now = m_Retry.EndMs > 0 && !m_Retry.Scheduled ? m_Retry.EndMs : TopologyNowMs();
             if (m_Retry.Scheduled) m_Retry.FirstMs = now - m_Retry.StartedMs;
             const double first = m_Retry.Attempt || m_Retry.Scheduled ? m_Retry.FirstMs : now - m_Retry.StartedMs;
             const double retry = m_Retry.Attempt ? now - m_Retry.RetryStartedMs : 0;
@@ -8973,7 +9089,7 @@ namespace Viewer
             context.Finish();
 
             // offset 진단의 실제 게시 성공도 최종 상태 로그에만 반영한다.
-            if (!CutPerf::Quiet()) m_Retry.Outcome = "Published";
+            m_Retry.Outcome = "Published";
 
             // 성공 게시로 HUD 사유를 비운 사실을 파일 로그에도 남긴다.
             m_LastRejectionReason.clear();
@@ -9396,6 +9512,10 @@ namespace Viewer
         m_IslandVerify = islandGpu != 0 || islandVerify != 0;
         m_IslandGpu = islandGpu || m_IslandVerify;
         m_ConsumeGpu = islandGpu != 0;
+
+        // 이번 제출의 섬 판정 경로는 CPU로 시작하고 GPU 투표를 시도할 때만 바꾼다.
+        m_IslandPath = "cpu";
+        m_IslandReason = "none";
         m_ClassifyGpuReady = false;
         m_IslandConverged = false;
         m_VoteSupported = node != UINT32_MAX && !influence;
@@ -9408,6 +9528,9 @@ namespace Viewer
         {
             m_IslandGpu = false;
             m_IslandVerify = false;
+
+            // 디스패치 한계로 GPU 판정을 생략한 사실을 경로 기록에 반영한다.
+            MarkIslandFallback("dispatch-limit");
         }
 
         // 셰이더 word·바이트 주소를 64비트로 검사하고 버퍼당 256 MiB로 제한한다.
@@ -9421,6 +9544,9 @@ namespace Viewer
             m_IslandGpu = false;
             m_IslandVerify = false;
             Utility::Printf("Island GPU UF fallback reason=vote-size\n");
+
+            // 투표 버퍼 크기 초과를 경로 기록에 반영한다.
+            MarkIslandFallback("vote-size");
         }
 
         // 선택적 준비 중 던져진 예외는 추출과 CPU 라벨링을 중단하지 않는다.
@@ -9516,6 +9642,9 @@ namespace Viewer
             m_IslandGpu = false;
             m_IslandVerify = false;
             Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
+
+            // GPU 준비 실패를 경로 기록에 반영한다.
+            MarkIslandFallback("gpu-prepare");
         }
 
         // 옵션이 켜진 요청은 선택 성분의 State 비트를 팔레트 마스크 뒤에 붙이고 위치와 사용 여부를 cbuffer에 싣는다.
@@ -9596,6 +9725,9 @@ namespace Viewer
                 m_IslandGpu = false;
                 m_IslandVerify = false;
                 Utility::Printf("Island GPU UF fallback reason=gpu-prepare %s\n", error.what());
+
+                // GPU 준비 실패를 경로 기록에 반영한다.
+                MarkIslandFallback("gpu-prepare");
             }
         }
 
@@ -9857,10 +9989,17 @@ namespace Viewer
                 if (error)
                     Utility::Printf("Island GPU UF fallback reason=not-converged/verify-failed iterations=%u\n", m_IslandK);
                 else Utility::Printf("Island GPU UF converged iterations=%u\n", m_IslandK);
+
+                // 수렴하지 못한 요청은 CPU 섬 판정으로 폴백한 것으로 기록한다.
+                if (error)
+                    MarkIslandFallback("not-converged");
             }
             catch (const std::exception& error)
             {
                 Utility::Printf("Island GPU UF fallback reason=status-map %s\n", error.what());
+
+                // 상태 회수 실패를 경로 기록에 반영한다.
+                MarkIslandFallback("status-map");
             }
         }
 
@@ -10309,6 +10448,9 @@ namespace Viewer
         if (m_IslandGpu && m_IslandConverged && !m_IslandDispatchLimited
             && distanceMatch && partitionMatch && numberMatch && m_VoteSupported)
         {
+            // GPU 투표를 실제로 시도하므로 소비에 성공하기 전까지는 폴백(사유 미정)으로 둔다.
+            MarkIslandFallback("unknown");
+
             try
             {
                 // 비교 중 예외에도 성공한 회수 매핑을 해제한다.
@@ -10360,12 +10502,18 @@ namespace Viewer
                 const char* reason = overflow ? "overflow" : nearCount ? "near"
                     : !metadataMatch ? "metadata" : mismatch ? "vote" : nullptr;
                 if (reason)
+                {
+                    // 투표 비교 실패 사유를 섬 판정 경로 기록에 반영한다.
                     Utility::Printf("Island GPU UF fallback reason=%s\n", reason);
+                    MarkIslandFallback(reason);
+                }
                 else if (m_ConsumeGpu)
                 {
                     // 후속 cap 재라벨과 분류에 동일 번호의 점수와 소비 표를 전달한다.
                     patch.Islands = m_IslandLabels = std::move(mirror);
                     m_ClassifyGpuReady = true;
+                    m_IslandPath = "gpu";
+                    m_IslandReason = "none";
                     Utility::Printf("Island GPU vote consumed: near=%u islands=%u\n", nearCount, m_GpuIslandCount);
                 }
             }
@@ -10373,6 +10521,9 @@ namespace Viewer
             {
                 // 회수 실패는 CPU oracle을 보존하고 quiet와 무관하게 출력한다.
                 Utility::Printf("Island GPU UF fallback reason=vote-map %s\n", error.what());
+
+                // 투표 표 회수 실패를 경로 기록에 반영한다.
+                MarkIslandFallback("vote-map");
                 if (m_IslandVerify)
                     Utility::Printf("Island GPU vote FAIL: mismatch=1 near=0 islands=%u\n", m_GpuIslandCount);
             }
@@ -10383,6 +10534,10 @@ namespace Viewer
             const char* reason = !m_IslandConverged ? "not-converged" : !distanceMatch ? "distance-sign/cell"
                 : !partitionMatch ? "partition" : !numberMatch ? "number/count" : "dynamic-root";
             Utility::Printf("Island GPU UF fallback reason=%s\n", reason);
+
+            // 투표 미지원만 남은 경우는 시도하지 않은 것으로, 나머지는 판정 사유로 기록한다.
+            const bool notAttempted = !m_VoteSupported && m_IslandConverged && distanceMatch && partitionMatch && numberMatch;
+            MarkIslandFallback(notAttempted ? "not-attempted" : reason);
         }
 
         // 선택한 최종 섬 표의 기존 진단을 이어간다.

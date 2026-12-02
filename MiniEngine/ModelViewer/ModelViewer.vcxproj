@@ -57,8 +57,12 @@
   <PropertyGroup Label="UserMacros" />
   <ItemDefinitionGroup>
     <ClCompile>
-      <AdditionalIncludeDirectories>..\Model;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\Model;$(IntDir)BuildInfo;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
+    <PreBuildEvent>
+      <Command>powershell -NoProfile -ExecutionPolicy Bypass -File "$(ProjectDir)..\..\Tools\GenBuildInfo.ps1" -OutDir "$(IntDir)BuildInfo" -RepoDir "$(ProjectDir)." || exit /b 0</Command>
+      <Message>Generating BuildInfo.h (git commit)</Message>
+    </PreBuildEvent>
     <Link Condition="'$(Configuration)'=='Debug'">
       <AdditionalOptions>/nodefaultlib:MSVCRT %(AdditionalOptions)</AdditionalOptions>
     </Link>
@@ -82,6 +86,8 @@
     <ClCompile Include="Scene\GizmoDraw.cpp" />
     <ClCompile Include="Scene\TransformGizmo.cpp" />
     <ClCompile Include="Scene\CutPlaneSystem.cpp" />
+    <ClCompile Include="Scene\CutPerfBuildInfo.cpp" />
+    <ClCompile Include="Scene\CutPerfMachine.cpp" />
     <ClCompile Include="Scene\CutPlaneRenderer.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -477,6 +483,7 @@
   <ItemGroup>
     <None Include="packages.config" />
     <None Include="Scene\README.md" />
+    <None Include="..\..\Tools\GenBuildInfo.ps1" />
     <None Include="Scene\tests\SceneMathTests.cpp" />
     <None Include="Scene\tests\PhysicsStepClockTests.cpp" />
     <None Include="Scene\tests\SkeletalBreakTests.cpp" />
