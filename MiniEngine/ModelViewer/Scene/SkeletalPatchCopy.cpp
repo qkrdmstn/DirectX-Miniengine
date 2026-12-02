@@ -9258,6 +9258,7 @@ namespace Viewer
     }
 
     // 컴포넌트 제거 상태를 보관하고 추출과 GPU 섬 번호·투표를 같은 제출에 기록한다.
+    // 중첩 절단이 켜지면 중첩 P의 weight 띠도 최상위 P와 같은 규칙으로 선택에 합친다.
     bool SkeletalPatchJob::Submit(const MeshComponent& source, const MeshCutting::CutPlaneData& plane,
         const std::vector<std::vector<uint32_t>>& mask, const Math::Matrix4& world,
         uint32_t node, bool diagnostic, bool influence, const std::vector<NodeId>& parents, uint32_t child,
@@ -9280,7 +9281,16 @@ namespace Viewer
         }
         if (!unionRoots.empty() && influence)
             return false;
-        m_SelectionMasks = unionRoots.empty() ? mask : BuildJointUnionMasks(parents, palettes, unionRoots);
+        // 중첩 절단을 쓰는 요청은 중첩 P도 최상위 P와 같은 weight 띠 선택에 합친다.
+        auto weightRoots = unionRoots;
+        if (weightRoots.empty() && node != UINT32_MAX && !influence && !m_NestedCuts.empty())
+            weightRoots.push_back(node);
+        const bool widened = g_MANested && !influence && !weightRoots.empty();
+        if (widened)
+            for (const auto& nested : m_NestedCuts)
+                if (std::find(weightRoots.begin(), weightRoots.end(), nested.first) == weightRoots.end())
+                    weightRoots.push_back(nested.first);
+        m_SelectionMasks = unionRoots.empty() && !widened ? mask : BuildJointUnionMasks(parents, palettes, weightRoots);
         if (!influence && m_SelectionMasks.size() != palettes.size())
             return false;
 
