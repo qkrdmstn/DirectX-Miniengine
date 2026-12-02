@@ -1,4 +1,4 @@
-﻿상태: 보관 — CB-1a dda9bca1, CB-1b 489f729b, CB-2a(이 커밋) 완료. 사용자 지시(2026-12-02)로 CA 전체 완료 뒤 CB-2b부터 재개
+﻿상태: 진행 중 — CB-1a dda9bca1, CB-1b 489f729b, CB-2a 72e9ba6a, CB-2b(이 커밋) 완료. 다음 CB-3(패키지·이 PC 측정)
 
 # 절단 경로 전체 성능 측정 씬 결정
 
@@ -43,6 +43,7 @@
   - CesiumMan: 01 both-thighs, 02 waist, 03 spine-arms, 04 shoulder, 05 knee, 06 hand
   - Xbot: 01, 02, 03
   - 표에 넣기 전에 CB-2b 첫 실행에서 cpu-island 기준으로 게시되는지 확인한다. 게시되지 않으면 목록에서 빼고 그 사실을 문서에 적는다. 관측한 뒤에 몰래 고르지 않는다.
+  - CB-2b 확인 결과: CesiumMan 04 shoulder·06 hand는 owner 인수에서 cpu-island도 매번 `rejected "P=0 pending"`이라 뺐다. bench는 7사례이다.
 - 연속 절단(07·08), 주입(09·10), 기대 거절(11)은 bench에서 뺀다. 정확성 검증은 계속 CutAnywhere가 맡는다.
 - 측정 중 거절은 게시 통계에 섞지 않는다. 사례별 거절 수와 사유만 따로 보고한다.
 - 매 반복은 새 프로세스로 띄운다. 이 표본이 재는 것은 "프로세스 첫 사용 비용(PSO·버퍼 생성 포함), OS·드라이버 캐시는 따뜻할 수 있음"이다.
@@ -164,3 +165,25 @@
 - `Tools/CutPerf/CutCases.ps1`로 `$Unit`·`$Diag`·`$Cells`·`Get-PlaneText`·`New-PlaneList`·`New-CaseTable` 이동. 리뷰 must/should 0.
 - 이동 후 CutAnywhere owner 21건이 CA-4f2 기준과 사례별로 같다(PASS 14, FAIL 2, REJ 4, 기대 거절 1).
 - CB-2b 메모: 호출자가 `$PSScriptRoot`를 따옴표 경로로 치환할 때 경로의 `'`는 `''`로 이스케이프한다. Pack-CutPerf에 `CutCases.ps1`·`Run-CutBench.ps1` 복사를 추가한다.
+
+## CB-2b 검증 (2026-12-02)
+- `Tools/CutPerf/Run-CutBench.ps1`을 작성했다. 리뷰의 must 4건·should 8건을 반영했다.
+  - 잠금 토큰으로 소유를 확인한다.
+  - 중단되면 자식 프로세스를 종료한다.
+  - 실행 중 예외는 무효 기록으로 남긴다.
+  - gpu-only 비율 줄을 추가했다.
+- 다른 세션과 같은 PC를 쓴다. 그래서 사례 묶음마다 `%TEMP%\claude-modelviewer.lock`을 잡는다.
+  - 실행 전후로 다른 ModelViewer와 바쁜 MSBuild 수를 세어 결과 머리에 적는다.
+  - 잠금 대기 한도는 `-LockTimeoutSec`(기본 3600)이다. 넘으면 종료 코드 2이다.
+- `-ExitFrames` 기본값은 360이다. 요청은 프레임 120에 나가고, 게시는 그 뒤 2~4프레임 안에 된다. 실행 하나는 약 10초이다.
+- `-Set bench -N 1`(종료 프레임 300):
+  - 7사례가 게시됐다.
+  - CesiumMan 04·06은 cpu/gpu 모두 `P=0 pending`으로 거절돼 목록에서 뺐다.
+- `-Set quick -N 3`:
+  - 종료 코드 0이다. 42회 모두 유효했다.
+  - gpu-label은 전부 `gpu-fallback(owner-cpu-classify)`이었다(gpu-only n=0).
+- 강제 종료 시험(`-Set quick -N 1` 중 실행 하나를 종료):
+  - 종료 코드 1이다.
+  - 해당 실행만 `crash/nonzero exit=-1`로 기록되고 나머지 결과는 남았다.
+- 없는 exe를 주면 종료 코드 2, `-N 0`이나 없는 `-Set`을 주면 3이다.
+- 이 PC의 exe는 CB-1b 작업 중에 빌드해 `BUILD commit=dda9bca1 dirty=1`이다. CB-3 본 측정 전에 Release를 다시 빌드한다.
