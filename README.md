@@ -10,6 +10,7 @@ DirectX 12 MiniEngine 위에서 **메시를 실시간으로 자르는 기능**�
 - 4주차: [Canva 슬라이드](https://canva.link/s9wl6s8f998jn9c)
 - 5주차: [Canva 슬라이드](https://canva.link/sud2w71bgb2q4da)
 - 6주차: [Canva 슬라이드](https://canva.link/ianimje8swrt1ru)
+- 7주차: [Canva 슬라이드](https://canva.link/dl2r1dqbzwsdyvy)
 
 ## 주요 기능
 
@@ -84,6 +85,8 @@ Visual Studio에서는 `ModelViewer.slnx`를 열고 ModelViewer를 시작 프로
 ```powershell
 powershell -ExecutionPolicy Bypass -File Tools/RunCutBenchmark.ps1
 ```
+
+- 발표용 좋은 절단 시연(`-good-cut-demo`) 실행·녹화 방법: [Tools/GoodCutDemo/README.md](Tools/GoodCutDemo/README.md)
 
 ### 조작
 
